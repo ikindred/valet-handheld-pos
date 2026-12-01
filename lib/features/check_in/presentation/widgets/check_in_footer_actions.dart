@@ -87,20 +87,18 @@ class _PrimaryFooterButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.busy = false,
-    this.enabled = true,
   });
 
   final String label;
   final VoidCallback onPressed;
   final bool busy;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       height: CheckInCompactTokens.footerButtonHeight,
       child: FilledButton(
-        onPressed: busy || !enabled ? null : onPressed,
+        onPressed: busy ? null : onPressed,
         style: FilledButton.styleFrom(
           backgroundColor: const Color(0xFFF68D00),
           disabledBackgroundColor: AppThemeColors.of(context).hintFill,
@@ -174,7 +172,6 @@ class CheckInVehicleConditionFooter extends StatelessWidget {
         Expanded(
           child: _PrimaryFooterButton(
             label: 'Next: Review & Print',
-            enabled: hasCustomerSignature,
             onPressed: onNext,
           ),
         ),
@@ -183,8 +180,7 @@ class CheckInVehicleConditionFooter extends StatelessWidget {
   }
 }
 
-/// Missing signature: pale red fill, full red outline, draw icon.
-/// Captured: mint fill + green border (aligned with [DashboardTransactionRow] **Parked** pill).
+/// Optional signature: outlined until captured, then mint fill + green border.
 class _CustomerSignatureFooterButton extends StatelessWidget {
   const _CustomerSignatureFooterButton({
     required this.hasSignature,
@@ -197,15 +193,13 @@ class _CustomerSignatureFooterButton extends StatelessWidget {
   static const _label = 'Customer Signature';
   static const _radius = 10.0;
 
-  static const _negativeRed = Color(0xFFE53935);
-  static const _negativeBg = Color(0xFFFFF5F5);
-
   @override
   Widget build(BuildContext context) {
     final r = BorderRadius.circular(_radius);
     final shape = RoundedRectangleBorder(borderRadius: r);
 
     final isDark = AppThemeColors.isDark(context);
+    final tc = AppThemeColors.of(context);
 
     if (hasSignature) {
       return SizedBox(
@@ -265,9 +259,9 @@ class _CustomerSignatureFooterButton extends StatelessWidget {
           borderRadius: r,
           child: Ink(
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF3D1F24) : _negativeBg,
+              color: tc.cardBg,
               borderRadius: r,
-              border: Border.all(color: _negativeRed, width: 1.5),
+              border: Border.all(color: tc.cardBorder),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -282,12 +276,12 @@ class _CustomerSignatureFooterButton extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: CheckInCompactTokens.footerLabel().copyWith(
                         fontWeight: FontWeight.w700,
-                        color: _negativeRed,
+                        color: tc.textPrimary,
                       ),
                     ),
                   ),
                   const SizedBox(width: 4),
-                  const Icon(Icons.draw, color: _negativeRed, size: 18),
+                  Icon(Icons.draw, color: tc.textPrimary, size: 18),
                 ],
               ),
             ),

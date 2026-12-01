@@ -8,13 +8,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/sync/local_sync_notifier.dart';
+import '../../../core/time/philippine_time.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/services/branch_config_service.dart';
 import '../../../shared/widgets/branch_rates_slots_header_actions.dart';
 import '../../auth/state/auth_bloc.dart';
 import '../../check_in/state/check_in_cubit.dart';
+import '../../check_out/domain/checkout_pricing.dart';
 import '../../reports/domain/reports_format.dart';
 import '../../reports/domain/reports_models.dart';
+import '../../reports/domain/reports_table_filters.dart';
 import '../../reports/presentation/widgets/reports_widgets.dart';
 import '../../sync/state/sync_cubit.dart';
 import '../../sync/state/sync_state.dart';
@@ -47,7 +50,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!mounted) return;
       _localSyncNotifier = context.read<LocalSyncNotifier>();
       _localSyncNotifier!.addListener(_onLocalSyncChanged);
-      unawaited(context.read<BranchConfigService>().syncFromServerForDeviceBranch());
+      unawaited(
+        context.read<BranchConfigService>().syncFromServerForDeviceBranch(),
+      );
       unawaited(context.read<DashboardCubit>().refresh());
     });
   }
@@ -178,9 +183,7 @@ class _DashboardHeaderRowState extends State<_DashboardHeaderRow> {
   Widget build(BuildContext context) {
     final dateLabel = DateFormat('EEEE, MMMM d, yyyy').format(DateTime.now());
     final namePart = _firstName.isEmpty ? '…' : _firstName;
-    final sub = _siteSubtitle.isEmpty
-        ? '$dateLabel · — : —'
-        : _siteSubtitle;
+    final sub = _siteSubtitle.isEmpty ? '$dateLabel · — : —' : _siteSubtitle;
 
     return BlocListener<AuthBloc, AuthState>(
       listenWhen: (prev, next) =>
@@ -198,10 +201,7 @@ class _DashboardHeaderRowState extends State<_DashboardHeaderRow> {
 }
 
 class _HeaderRow extends StatelessWidget {
-  const _HeaderRow({
-    required this.greeting,
-    required this.subtitle,
-  });
+  const _HeaderRow({required this.greeting, required this.subtitle});
 
   final String greeting;
   final String subtitle;
@@ -252,7 +252,9 @@ class _StatsRow extends StatelessWidget {
       );
     }
     final d = dashboard as DashboardReady;
-    final delta = d.checkInsLastHour > 0 ? '+${d.checkInsLastHour} this hour' : null;
+    final delta = d.checkInsLastHour > 0
+        ? '+${d.checkInsLastHour} this hour'
+        : null;
     final cards = [
       DashboardStatCard(
         title: 'Vehicles In',
@@ -418,7 +420,30 @@ class _RecentTransactionsCard extends StatefulWidget {
 }
 
 class _RecentTransactionsCardState extends State<_RecentTransactionsCard> {
+  final _searchCtrl = TextEditingController();
+  String _statusFilter = 'All Status';
+  Timer? _searchDebounce;
   bool _refreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchCtrl.addListener(_onSearchChanged);
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged() {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() {});
+    });
+  }
 
   Future<void> _handleRefresh() async {
     if (_refreshing) return;
@@ -431,16 +456,14 @@ class _RecentTransactionsCardState extends State<_RecentTransactionsCard> {
   }
 
   static ReportsTicketRow _toReportsRow(DashboardRecentTx tx) {
-    final now = DateTime.now();
+    final now = PhilippineTime.now();
     final timeIn = tx.timeIn ?? now;
     final timeOut = tx.timeOut;
     final duration = timeOut != null
         ? timeOut.difference(timeIn)
         : now.difference(timeIn);
     final reportsStatus = tx.status == DashboardRecentStatus.parked
-        ? (duration.inHours >= 8
-            ? ReportsTicketRowStatus.longStay
-            : ReportsTicketRowStatus.parked)
+        ? ReportsTicketRowStatus.parked
         : ReportsTicketRowStatus.checkedOut;
 
     return ReportsTicketRow(
@@ -472,24 +495,42 @@ class _RecentTransactionsCardState extends State<_RecentTransactionsCard> {
       return Container(
         padding: const EdgeInsets.symmetric(vertical: 24),
         decoration: DashboardStyles.cardDecorationOf(context),
-        child: const Center(
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
+        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
       );
     }
 
-    final rows = txRows.map(_toReportsRow).toList();
+    final rows = ReportsTableFilters.apply(
+      rows: txRows.map(_toReportsRow).toList(),
+      search: _searchCtrl.text,
+      statusFilter: _statusFilter,
+      flatBlockHours: CheckoutPricing.defaultFlatBlockHours,
+    );
 
-    return ReportsTransactionsTableCard(
-      rowCount: rows.length,
-      rows: rows,
-      onRefresh: _handleRefresh,
-      isRefreshing: _refreshing,
-      onRowTap: (row) {
-        final id = row.detailId.trim();
-        if (id.isEmpty) return;
-        context.push('/dashboard/ticket/${Uri.encodeComponent(id)}');
-      },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ReportsTransactionsFilterBar(
+          searchController: _searchCtrl,
+          statusFilter: _statusFilter,
+          showDateFilter: false,
+          onStatusFilterChanged: (v) {
+            setState(() => _statusFilter = v);
+          },
+        ),
+        const SizedBox(height: 12),
+        ReportsTransactionsTableCard(
+          rowCount: rows.length,
+          rows: rows,
+          dateLabel: DateFormat('MMM d, yyyy').format(PhilippineTime.now()),
+          onRefresh: _handleRefresh,
+          isRefreshing: _refreshing,
+          onRowTap: (row) {
+            final id = row.detailId.trim();
+            if (id.isEmpty) return;
+            context.push('/dashboard/ticket/${Uri.encodeComponent(id)}');
+          },
+        ),
+      ],
     );
   }
 }

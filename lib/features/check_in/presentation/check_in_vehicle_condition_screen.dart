@@ -28,20 +28,7 @@ class CheckInVehicleConditionScreen extends StatelessWidget {
             onCancel: () => exitCheckInToDashboard(context),
             onSignature: () => showCustomerSignatureModal(context),
             onBack: () => context.go('/check-in/step-3'),
-            onNext: () {
-              if (!signed) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Customer signature is required before continuing.',
-                    ),
-                  ),
-                );
-                showCustomerSignatureModal(context);
-                return;
-              }
-              context.go('/check-in/step-5');
-            },
+            onNext: () => context.go('/check-in/step-5'),
           );
         },
       ),

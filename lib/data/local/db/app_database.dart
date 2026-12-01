@@ -217,6 +217,10 @@ class Tickets extends Table {
   /// Valet receipt number from check-in or server.
   TextColumn get vrNo => text().named('vr_no').nullable()();
 
+  /// Optional parking type from VR entry (`parking_type`). Paired with [vrNo]
+  /// for uniqueness: same type + same VR is a duplicate; null type ≠ typed.
+  TextColumn get parkingType => text().named('parking_type').nullable()();
+
   /// Whether overnight fee was applied at checkout.
   BoolColumn get isOvernight => boolean().named('is_overnight').nullable()();
 
@@ -287,6 +291,9 @@ class SyncQueue extends Table {
   TextColumn get syncStatus => text()();
 
   IntColumn get retryCount => integer().withDefault(const Constant(0))();
+
+  /// Last user-facing sync failure message (cleared on success / retry).
+  TextColumn get lastError => text().named('last_error').nullable()();
 
   TextColumn get createdAt => text()();
 
@@ -405,7 +412,7 @@ class AppDatabase extends _$AppDatabase {
   final bool _skipDevOfflineSeed;
 
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -499,6 +506,12 @@ FROM offline_accounts''');
       }
       if (from < 16) {
         await m.addColumn(tickets, tickets.includedInCloseCash);
+      }
+      if (from < 17) {
+        await m.addColumn(tickets, tickets.parkingType);
+      }
+      if (from < 18) {
+        await m.addColumn(syncQueue, syncQueue.lastError);
       }
     },
   );

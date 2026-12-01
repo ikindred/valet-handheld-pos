@@ -3,6 +3,8 @@ import 'package:equatable/equatable.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/connectivity/internet_reachability.dart';
 import '../../../core/logging/valet_log.dart';
+import '../../../core/time/philippine_time.dart';
+import '../../../core/time/stay_calendar_day.dart';
 import '../../../data/local/db/app_database.dart';
 import '../../../data/remote/area_detail.dart';
 import '../../../data/remote/dashboard_api.dart';
@@ -58,13 +60,13 @@ final class DashboardReady extends DashboardState {
 
   @override
   List<Object?> get props => [
-        vehiclesIn,
-        checkedOut,
-        checkInsLastHour,
-        remainingSlots,
-        totalSlots,
-        recent,
-      ];
+    vehiclesIn,
+    checkedOut,
+    checkInsLastHour,
+    remainingSlots,
+    totalSlots,
+    recent,
+  ];
 }
 
 final class DashboardError extends DashboardState {
@@ -96,10 +98,13 @@ final class DashboardRecentTx extends Equatable {
   });
 
   final String ticketId;
+
   /// Blue badge label — plate number if available, else ticket number.
   final String plate;
+
   /// Actual plate number (empty string if unknown); shown in blue badge.
   final String plateNumber;
+
   /// Formatted ticket number (e.g. TKT-0123); shown in orange badge.
   final String ticketNumber;
   final String line1;
@@ -107,6 +112,7 @@ final class DashboardRecentTx extends Equatable {
   final DashboardRecentStatus status;
   final DateTime? timeIn;
   final DateTime? timeOut;
+
   /// Raw slot code (e.g. "LT101"); "—" when unknown.
   final String slot;
 
@@ -138,35 +144,44 @@ final class DashboardRecentTx extends Equatable {
   }
 
   factory DashboardRecentTx.fromSummaryRecent(DashboardSummaryRecent r) {
-    final actualPlate =
-        r.plateNumber.isNotEmpty && r.plateNumber != '—' ? r.plateNumber : '';
+    final actualPlate = r.plateNumber.isNotEmpty && r.plateNumber != '—'
+        ? r.plateNumber
+        : '';
     final badgePlate = actualPlate.isNotEmpty ? actualPlate : r.ticketNumber;
-    final upper = r.status.toUpperCase();
-    final completed = upper == 'COMPLETED' || upper == 'LOST';
+    final completed = r.isCheckedOutStatus;
     final line1 = DashboardRecentFormat.vehicleLine(
       brand: r.vehicleBrand,
       color: r.vehicleColor,
     );
-    final timeIn = DateTime.tryParse(r.timeIn ?? '')?.toLocal();
-    final timeOut = DateTime.tryParse(r.timeOut ?? '')?.toLocal();
+    final timeIn = PhilippineTime.tryFromApiClock(r.timeIn);
+    final timeOut = PhilippineTime.tryFromApiClock(r.timeOut);
     final rawSlot = r.parkingSlot?.trim() ?? '';
     final slot = rawSlot.isEmpty ? '—' : rawSlot;
     final vr = r.vrNo?.trim() ?? '';
     final vrNo = vr.isEmpty ? '—' : vr;
 
     if (completed) {
-      final inn = timeIn ?? DateTime.now();
-      final out = timeOut ?? inn;
+      final inn = timeIn ?? PhilippineTime.now();
       return DashboardRecentTx(
         ticketId: r.id,
         plate: badgePlate,
         plateNumber: actualPlate,
         ticketNumber: r.ticketNumber,
         line1: line1,
-        line2: DashboardRecentFormat.checkedOutSubline(inn, out),
+        line2: DashboardRecentFormat.checkedOutSubline(
+          inn,
+          timeOut,
+          cashTendered: r.cashTendered,
+          change: r.cashTendered == null || r.amount == null
+              ? null
+              : (r.cashTendered! - r.amount!.toDouble()).clamp(
+                  0,
+                  double.infinity,
+                ),
+        ),
         status: DashboardRecentStatus.checkedOut,
         timeIn: inn,
-        timeOut: out,
+        timeOut: timeOut,
         slot: slot,
         vrNo: vrNo,
         hasPendingVoid: r.hasPendingVoid,
@@ -174,7 +189,7 @@ final class DashboardRecentTx extends Equatable {
       );
     }
 
-    final inn = timeIn ?? DateTime.now();
+    final inn = timeIn ?? PhilippineTime.now();
     return DashboardRecentTx(
       ticketId: r.id,
       plate: badgePlate,
@@ -193,21 +208,21 @@ final class DashboardRecentTx extends Equatable {
 
   @override
   List<Object?> get props => [
-        ticketId,
-        plate,
-        plateNumber,
-        ticketNumber,
-        line1,
-        line2,
-        status,
-        timeIn,
-        timeOut,
-        slot,
-        vrNo,
-        hasPendingVoid,
-        isVoided,
-        isSynced,
-      ];
+    ticketId,
+    plate,
+    plateNumber,
+    ticketNumber,
+    line1,
+    line2,
+    status,
+    timeIn,
+    timeOut,
+    slot,
+    vrNo,
+    hasPendingVoid,
+    isVoided,
+    isSynced,
+  ];
 }
 
 class DashboardCubit extends Cubit<DashboardState> {
@@ -217,18 +232,19 @@ class DashboardCubit extends Cubit<DashboardState> {
     required DashboardApi dashboardApi,
     required RateFetchService rateFetchService,
     SyncCubit? syncCubit,
-  })  : _auth = authRepository,
-        _tickets = ticketService,
-        _dashboardApi = dashboardApi,
-        _rateFetch = rateFetchService,
-        _sync = syncCubit,
-        super(const DashboardInitial());
+  }) : _auth = authRepository,
+       _tickets = ticketService,
+       _dashboardApi = dashboardApi,
+       _rateFetch = rateFetchService,
+       _sync = syncCubit,
+       super(const DashboardInitial());
 
   final AuthRepository _auth;
   final TicketService _tickets;
   final DashboardApi _dashboardApi;
   final RateFetchService _rateFetch;
   final SyncCubit? _sync;
+  final DashboardRefreshGate _refreshGate = DashboardRefreshGate();
 
   Future<void> _flushPendingOfflineMutations() async {
     final sync = _sync;
@@ -242,7 +258,9 @@ class DashboardCubit extends Cubit<DashboardState> {
   static const int defaultAreaSlotCapacity = kDefaultDashboardTotalSlots;
 
   /// Reload dashboard: remote summary when online, else Drift.
-  Future<void> refresh() async {
+  Future<void> refresh() => _refreshGate.run(_refreshOnce);
+
+  Future<void> _refreshOnce() async {
     final keepVisible = state is DashboardReady;
     if (!keepVisible) {
       emit(const DashboardLoading());
@@ -271,21 +289,25 @@ class DashboardCubit extends Cubit<DashboardState> {
               session.userId,
             );
             final areaSlots = await _slotCountsFromArea();
-            final serverUserId =
-                await _auth.serverUserIdForLocalAccount(session.userId);
+            final serverUserId = await _auth.serverUserIdForLocalAccount(
+              session.userId,
+            );
             List<DashboardRecentTx> localRecent = const [];
             int? localVehiclesIn;
             int? localCheckedOut;
             if (openShift != null) {
               final shiftId = openShift.id;
-              localVehiclesIn =
-                  await _tickets.countActiveTicketsForShift(shiftId);
-              localCheckedOut =
-                  await _tickets.countCompletedCheckoutsForShift(shiftId);
+              localVehiclesIn = await _tickets.countActiveTicketsForShift(
+                shiftId,
+              );
+              localCheckedOut = await _tickets.countCompletedCheckoutsForShift(
+                shiftId,
+              );
 
-              final recentJson = _filteredSummaryRecent(summary, serverUserId)
-                  .map((r) => r.toTransactionJson())
-                  .toList();
+              final recentJson = _filteredSummaryRecent(
+                summary,
+                serverUserId,
+              ).map((r) => r.toTransactionJson()).toList();
               await _tickets.cacheDashboardRecentTransactions(
                 transactionJsonRows: recentJson,
                 shiftId: shiftId,
@@ -298,19 +320,22 @@ class DashboardCubit extends Cubit<DashboardState> {
 
               // Read local rows after server cache so offline void/checkout/plate
               // edits preserved in Drift are what we merge against the API list.
-              final rawRecent =
-                  await _tickets.recentTicketsForShift(shiftId, limit: 20);
-              localRecent = rawRecent.map(_recentFromTicket).toList();
+              final rawRecent = await _tickets.ticketsForShift(shiftId);
+              localRecent = _rowsTouchingToday(
+                rawRecent.map(_recentFromTicket).toList(),
+              );
             }
-            emit(_readyFromSummary(
-              summary,
-              checkInsLastHour,
-              areaSlots: areaSlots,
-              serverUserId: serverUserId,
-              localRecent: localRecent,
-              localVehiclesIn: localVehiclesIn,
-              localCheckedOut: localCheckedOut,
-            ));
+            emit(
+              _readyFromSummary(
+                summary,
+                checkInsLastHour,
+                areaSlots: areaSlots,
+                serverUserId: serverUserId,
+                localRecent: localRecent,
+                localVehiclesIn: localVehiclesIn,
+                localCheckedOut: localCheckedOut,
+              ),
+            );
             return;
           }
         } catch (e, st) {
@@ -336,9 +361,10 @@ class DashboardCubit extends Cubit<DashboardState> {
     return summary.recent
         .where(
           (r) =>
-              r.cashierId == null ||
-              serverUserId == null ||
-              r.cashierId == serverUserId,
+              !r.includedInCloseCash &&
+              (r.cashierId == null ||
+                  serverUserId == null ||
+                  r.cashierId == serverUserId),
         )
         .toList();
   }
@@ -358,18 +384,21 @@ class DashboardCubit extends Cubit<DashboardState> {
       total = areaSlots.total;
     }
     final filteredRecent = _filteredSummaryRecent(summary, serverUserId);
-    final serverRecent =
-        filteredRecent.map((r) => DashboardRecentTx.fromSummaryRecent(r)).toList();
+    final serverRecent = _rowsTouchingToday(
+      filteredRecent
+          .map((r) => DashboardRecentTx.fromSummaryRecent(r))
+          .toList(),
+    );
     final vehiclesIn = localVehiclesIn == null
         ? summary.totalVehiclesIn
         : summary.totalVehiclesIn > localVehiclesIn
-            ? summary.totalVehiclesIn
-            : localVehiclesIn;
+        ? summary.totalVehiclesIn
+        : localVehiclesIn;
     final checkedOut = localCheckedOut == null
         ? summary.checkedOutTotal
         : summary.checkedOutTotal > localCheckedOut
-            ? summary.checkedOutTotal
-            : localCheckedOut;
+        ? summary.checkedOutTotal
+        : localCheckedOut;
     return DashboardReady(
       vehiclesIn: vehiclesIn,
       checkedOut: checkedOut,
@@ -388,7 +417,6 @@ class DashboardCubit extends Cubit<DashboardState> {
   static List<DashboardRecentTx> _mergeDashboardRecentWithLocal({
     required List<DashboardRecentTx> server,
     required List<DashboardRecentTx> local,
-    int limit = 10,
   }) {
     bool normEq(String? a, String? b) {
       final x = a?.trim().toLowerCase() ?? '';
@@ -421,22 +449,15 @@ class DashboardCubit extends Cubit<DashboardState> {
           extras.add(row);
           continue;
         }
-        // Server summary can lag after checkout sync — prefer local checkout.
-        if (row.status == DashboardRecentStatus.checkedOut &&
-            serverRow.status == DashboardRecentStatus.parked) {
-          extras.add(row);
-          for (final key in [row.ticketId, row.ticketNumber]) {
-            final trimmed = key.trim();
-            if (trimmed.isNotEmpty) suppressServerKeys.add(trimmed);
-          }
+        if (serverRow.status == DashboardRecentStatus.checkedOut &&
+            row.status == DashboardRecentStatus.parked &&
+            !row.isVoided) {
+          continue;
         }
-        // Server list can lag after offline void — prefer local void.
-        if (row.isVoided && !serverRow.isVoided) {
-          extras.add(row);
-          for (final key in [row.ticketId, row.ticketNumber]) {
-            final trimmed = key.trim();
-            if (trimmed.isNotEmpty) suppressServerKeys.add(trimmed);
-          }
+        extras.add(row);
+        for (final key in [row.ticketId, row.ticketNumber]) {
+          final trimmed = key.trim();
+          if (trimmed.isNotEmpty) suppressServerKeys.add(trimmed);
         }
         continue;
       }
@@ -476,17 +497,15 @@ class DashboardCubit extends Cubit<DashboardState> {
       return false;
     }
 
-    final merged = [
-      ...extras,
-      ...server.where((s) => !suppressServer(s)),
-    ];
+    final merged = [...extras, ...server.where((s) => !suppressServer(s))];
     merged.sort((a, b) {
       final at = a.timeIn ?? DateTime.fromMillisecondsSinceEpoch(0);
       final bt = b.timeIn ?? DateTime.fromMillisecondsSinceEpoch(0);
       return bt.compareTo(at);
     });
-    if (merged.length <= limit) return merged;
-    return merged.sublist(0, limit);
+    // Parked (incl. overnight still on site) first so the table can filter
+    // Checked Out / search across the full today set, not a parked-only cap.
+    return _sortRecentParkedFirst(merged);
   }
 
   /// Parked rows first; checked-out order preserved within each group.
@@ -533,8 +552,9 @@ class DashboardCubit extends Cubit<DashboardState> {
     if (shift == null) return 0;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final since = now - 3600;
-    final sinceIso =
-        DateTime.fromMillisecondsSinceEpoch(since * 1000).toIso8601String();
+    final sinceIso = DateTime.fromMillisecondsSinceEpoch(
+      since * 1000,
+    ).toIso8601String();
     return _tickets.countCheckInsOnShiftSince(
       shiftId: shift.id,
       sinceIso8601: sinceIso,
@@ -559,19 +579,19 @@ class DashboardCubit extends Cubit<DashboardState> {
     final shiftId = shift.id;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final since = now - 3600;
-    final sinceIso =
-        DateTime.fromMillisecondsSinceEpoch(since * 1000).toIso8601String();
+    final sinceIso = DateTime.fromMillisecondsSinceEpoch(
+      since * 1000,
+    ).toIso8601String();
 
     final vehiclesIn = await _tickets.countActiveTicketsForShift(shiftId);
-    final checkedOut =
-        await _tickets.countCompletedCheckoutsForShift(shiftId);
+    final checkedOut = await _tickets.countCompletedCheckoutsForShift(shiftId);
     final checkInsLastHour = await _tickets.countCheckInsOnShiftSince(
       shiftId: shiftId,
       sinceIso8601: sinceIso,
     );
-    final rawRecent = await _tickets.recentTicketsForShift(shiftId, limit: 10);
+    final rawRecent = await _tickets.ticketsForShift(shiftId);
     final recent = _sortRecentParkedFirst(
-      rawRecent.map(_recentFromTicket).toList(),
+      _rowsTouchingToday(rawRecent.map(_recentFromTicket).toList()),
     );
 
     final areaSlots = await _slotCountsFromArea();
@@ -598,20 +618,23 @@ class DashboardCubit extends Cubit<DashboardState> {
     final actualPlate = t.plateNumber.trim();
     final badgePlate = actualPlate.isNotEmpty ? actualPlate : t.id;
     final line1 = DashboardRecentFormat.vehicleLineFromTicket(t);
-    final inLocal =
-        DateTime.tryParse(t.checkInAt)?.toLocal() ??
-            DateTime.fromMillisecondsSinceEpoch(0);
-    final rawSlot = DashboardRecentFormat.slotSuffix(parkingJson: t.parkingInfo);
+    final inLocal = t.checkInAt.trim().isEmpty
+        ? DateTime.fromMillisecondsSinceEpoch(0)
+        : PhilippineTime.fromApiIso(t.checkInAt);
+    final rawSlot = DashboardRecentFormat.slotSuffix(
+      parkingJson: t.parkingInfo,
+    );
     final slot = rawSlot == '—'
         ? '—'
         : rawSlot.toLowerCase().startsWith('slot ')
-            ? rawSlot.substring(5).trim()
-            : rawSlot;
+        ? rawSlot.substring(5).trim()
+        : rawSlot;
     final vrRaw = t.vrNo?.trim() ?? '';
     final vrNo = vrRaw.isEmpty ? '—' : vrRaw;
     if (t.status == 'completed') {
-      final outLocal =
-          DateTime.tryParse(t.checkOutAt ?? '')?.toLocal() ?? inLocal;
+      final outLocal = (t.checkOutAt == null || t.checkOutAt!.trim().isEmpty)
+          ? null
+          : PhilippineTime.fromApiIso(t.checkOutAt!);
       return DashboardRecentTx(
         ticketId: t.id,
         plate: badgePlate,
@@ -649,4 +672,50 @@ class DashboardCubit extends Cubit<DashboardState> {
     );
   }
 
+  static List<DashboardRecentTx> _rowsTouchingToday(
+    List<DashboardRecentTx> rows, {
+    DateTime? now,
+  }) {
+    final day = now ?? PhilippineTime.now();
+    return [
+      for (final row in rows)
+        if (_rowTouchesToday(row, day)) row,
+    ];
+  }
+
+  /// Overnight in on day 1 / out on day 2 occupies both calendar days.
+  static bool _rowTouchesToday(DashboardRecentTx row, DateTime day) {
+    final timeIn = row.timeIn;
+    if (timeIn == null) return true;
+    if (row.isVoided) {
+      return StayCalendarDay.dateOnly(timeIn) == StayCalendarDay.dateOnly(day);
+    }
+    final timeOut = row.status == DashboardRecentStatus.parked
+        ? null
+        : row.timeOut;
+    return StayCalendarDay.occupiesDay(
+      timeIn: timeIn,
+      timeOut: timeOut,
+      day: day,
+    );
+  }
+}
+
+/// Coalesces overlapping refresh requests into one active operation.
+///
+/// Sharing the active future prevents overlapping initial, manual, navigation,
+/// or authentication refreshes from duplicating network/database work.
+class DashboardRefreshGate {
+  Future<void>? _active;
+
+  Future<void> run(Future<void> Function() operation) {
+    final active = _active;
+    if (active != null) return active;
+
+    final next = operation();
+    _active = next;
+    return next.whenComplete(() {
+      if (identical(_active, next)) _active = null;
+    });
+  }
 }

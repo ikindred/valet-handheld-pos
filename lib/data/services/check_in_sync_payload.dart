@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../core/formatting/plate_number.dart';
 import '../../core/formatting/valet_type_format.dart';
+import '../../core/time/philippine_time.dart';
 import '../local/db/app_database.dart';
 
 /// JSON payload for `sync_queue` rows (`tickets` / `checkin`).
@@ -15,24 +16,28 @@ Map<String, dynamic> checkInSyncQueuePayload({
   required List<String> belongings,
   required List<Map<String, dynamic>> damages,
   required String vrNo,
+  required DateTime timeIn,
   String? customerName,
   String? driverIn,
   String? notes,
 }) {
+  final path = signaturePath.trim();
   return <String, dynamic>{
     'local_ticket_id': localTicketId,
     'ticket_number': localTicketId.trim(),
-    'signature_path': signaturePath,
+    if (path.isNotEmpty) 'signature_path': path,
     'slot_id': slotId.trim(),
-    'contact_number': contactNumber,
+    if (contactNumber.trim().isNotEmpty) 'contact_number': contactNumber.trim(),
     'valet_type': valetType,
     'vehicle': vehicle,
     'belongings': belongings,
     'damages': damages,
     'vr_no': vrNo.trim(),
+    'time_in': PhilippineTime.wallTimeToApiIso(timeIn),
     if (customerName != null && customerName.trim().isNotEmpty)
       'customer_name': customerName.trim(),
-    if (driverIn != null && driverIn.trim().isNotEmpty) 'driver_in': driverIn.trim(),
+    if (driverIn != null && driverIn.trim().isNotEmpty)
+      'driver_in': driverIn.trim(),
     if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
   };
 }
@@ -46,6 +51,7 @@ Map<String, dynamic> expressCheckInSyncQueuePayload({
   required String vrNo,
   String? driverIn,
   String? driverOut,
+  String? parkingType,
 }) {
   return <String, dynamic>{
     'local_ticket_id': localTicketId,
@@ -54,9 +60,12 @@ Map<String, dynamic> expressCheckInSyncQueuePayload({
     'plate_number': plateNumber,
     'amount': amount,
     'vr_no': vrNo.trim(),
-    if (driverIn != null && driverIn.trim().isNotEmpty) 'driver_in': driverIn.trim(),
+    if (driverIn != null && driverIn.trim().isNotEmpty)
+      'driver_in': driverIn.trim(),
     if (driverOut != null && driverOut.trim().isNotEmpty)
       'driver_out': driverOut.trim(),
+    if (parkingType != null && parkingType.trim().isNotEmpty)
+      'parking_type': parkingType.trim(),
   };
 }
 
@@ -66,7 +75,7 @@ Map<String, dynamic>? standardCheckInSyncQueuePayloadFromTicket(Ticket ticket) {
   final signaturePath = ticket.signaturePng?.trim() ?? '';
   final slotId = ticket.slotId?.trim() ?? '';
   final vrNo = ticket.vrNo?.trim() ?? '';
-  if (tid.isEmpty || signaturePath.isEmpty || slotId.isEmpty || vrNo.isEmpty) {
+  if (tid.isEmpty || slotId.isEmpty || vrNo.isEmpty) {
     return null;
   }
 
@@ -81,7 +90,8 @@ Map<String, dynamic>? standardCheckInSyncQueuePayloadFromTicket(Ticket ticket) {
     vehicle: <String, dynamic>{
       'plate_number': normalizePlateNumber(ticket.plateNumber),
       'brand': ticket.vehicleBrand.trim(),
-      'color': ticket.vehicleColor.trim(),
+      if (ticket.vehicleColor.trim().isNotEmpty)
+        'color': ticket.vehicleColor.trim(),
       'type': ticket.vehicleType.trim().isEmpty
           ? 'sedan'
           : ticket.vehicleType.trim(),
@@ -89,6 +99,7 @@ Map<String, dynamic>? standardCheckInSyncQueuePayloadFromTicket(Ticket ticket) {
     belongings: _stringListFromJsonColumn(ticket.personalBelongings),
     damages: _damageMapsFromJsonColumn(ticket.damageMarkers),
     vrNo: vrNo,
+    timeIn: PhilippineTime.fromApiIso(ticket.checkInAt),
     customerName: _customerNameFromDriverOutMeta(ticket.driverOut),
     driverIn: ticket.driverIn?.trim().isNotEmpty == true
         ? ticket.driverIn!.trim()

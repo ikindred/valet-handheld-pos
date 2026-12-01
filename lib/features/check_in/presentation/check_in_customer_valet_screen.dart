@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/time/philippine_time.dart';
 import '../../../core/ui/app_text_field.dart';
 import '../domain/check_in_validation.dart';
 import '../state/check_in_cubit.dart';
@@ -19,7 +20,7 @@ import 'widgets/check_in_valet_type_cards.dart';
 /// Two-column grid (landscape):
 /// | Customer information | Valet assignment |
 /// | Full name            | Assigned driver  |
-/// | Contact number       | Date & time      |
+/// | Contact number       | Date / time      |
 /// | Valet type           | Special request  |
 class CheckInCustomerValetScreen extends StatefulWidget {
   const CheckInCustomerValetScreen({super.key});
@@ -46,7 +47,7 @@ class _CheckInCustomerValetScreenState
     _instructionsCtrl = TextEditingController(text: s.specialInstructions);
     if (s.dateTimeIn == null) {
       context.read<CheckInCubit>().updateCustomerStep(
-        dateTimeIn: DateTime.now(),
+        dateTimeIn: PhilippineTime.now(),
       );
     }
   }
@@ -60,9 +61,43 @@ class _CheckInCustomerValetScreenState
     super.dispose();
   }
 
-  String _formatDateTime(DateTime? d) {
-    final dt = d ?? DateTime.now();
-    return DateFormat('MMMM d, yyyy — h:mm a').format(dt);
+  DateTime _selectedDateTime(DateTime? value) => value ?? PhilippineTime.now();
+
+  String _formatDate(DateTime? d) {
+    final dt = d ?? PhilippineTime.now();
+    return DateFormat('MMMM d, yyyy').format(dt);
+  }
+
+  String _formatTime(DateTime? d) {
+    final dt = d ?? PhilippineTime.now();
+    return DateFormat('h:mm a').format(dt);
+  }
+
+  Future<void> _pickTime() async {
+    final cubit = context.read<CheckInCubit>();
+    final current = _selectedDateTime(cubit.state.dateTimeIn);
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(current),
+    );
+    if (time == null || !mounted) return;
+    final selected = PhilippineTime.replaceWallTime(
+      current,
+      hour: time.hour,
+      minute: time.minute,
+    );
+    if (!_acceptDateTime(selected)) return;
+    cubit.updateCustomerStep(dateTimeIn: selected);
+  }
+
+  bool _acceptDateTime(DateTime selected) {
+    if (PhilippineTime.isFutureWallTime(selected)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Check-in time cannot be in the future.')),
+      );
+      return false;
+    }
+    return true;
   }
 
   void _onNext() {
@@ -73,16 +108,17 @@ class _CheckInCustomerValetScreenState
       contactNumber: contact,
     );
     if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
       return;
     }
 
     context.read<CheckInCubit>().updateCustomerStep(
       customerFullName: fullName,
       contactNumber: contact,
-      assignedValetDriver: context.read<CheckInCubit>().state.valetServiceType ==
+      assignedValetDriver:
+          context.read<CheckInCubit>().state.valetServiceType ==
               ValetServiceType.selfPark
           ? ''
           : _valetCtrl.text.trim(),
@@ -95,14 +131,36 @@ class _CheckInCustomerValetScreenState
     exitCheckInToDashboard(context);
   }
 
-  Widget _dateTimeField() {
-    return CheckInFormField(
-      label: 'DATE & TIME IN',
-      child: BlocBuilder<CheckInCubit, CheckInState>(
-        buildWhen: (a, b) => a.dateTimeIn != b.dateTimeIn,
-        builder: (context, state) {
-          return _DateTimeReadOnly(text: _formatDateTime(state.dateTimeIn));
-        },
+  Widget _dateTimeFields() {
+    return BlocBuilder<CheckInCubit, CheckInState>(
+      buildWhen: (a, b) => a.dateTimeIn != b.dateTimeIn,
+      builder: (context, state) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            flex: 3,
+            child: CheckInFormField(
+              label: 'DATE IN',
+              child: _DateTimeDisplay(
+                text: _formatDate(state.dateTimeIn),
+                icon: Icons.calendar_today_outlined,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 2,
+            child: CheckInFormField(
+              label: 'TIME IN',
+              child: _DateTimeInput(
+                semanticsLabel: 'Select check-in time',
+                text: _formatTime(state.dateTimeIn),
+                icon: Icons.access_time_outlined,
+                onTap: _pickTime,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -127,7 +185,7 @@ class _CheckInCustomerValetScreenState
         const CheckInSectionTitle(text: 'CUSTOMER INFORMATION'),
         const SizedBox(height: CheckInCompactTokens.sectionGap),
         CheckInFormField(
-          label: 'FULL NAME',
+          label: 'FULL NAME (OPTIONAL)',
           child: CheckInTextField(
             controller: _fullNameCtrl,
             hint: 'Enter customer name',
@@ -135,7 +193,7 @@ class _CheckInCustomerValetScreenState
         ),
         const SizedBox(height: CheckInCompactTokens.fieldGap),
         CheckInFormField(
-          label: 'CONTACT NUMBER',
+          label: 'CONTACT NUMBER (OPTIONAL)',
           child: CheckInTextField(
             controller: _contactCtrl,
             keyboardType: TextInputType.phone,
@@ -165,7 +223,9 @@ class _CheckInCustomerValetScreenState
           label: 'DRIVER IN (OPTIONAL)',
           child: CheckInTextField(
             controller: _valetCtrl,
-            hint: selfPark ? 'Not applicable for self-park' : 'Enter driver name',
+            hint: selfPark
+                ? 'Not applicable for self-park'
+                : 'Enter driver name',
             enabled: !selfPark,
           ),
         );
@@ -182,7 +242,7 @@ class _CheckInCustomerValetScreenState
         const SizedBox(height: CheckInCompactTokens.sectionGap),
         _assignedValetDriverField(),
         const SizedBox(height: CheckInCompactTokens.fieldGap),
-        _dateTimeField(),
+        _dateTimeFields(),
         const SizedBox(height: 20),
         _specialRequestField(),
       ],
@@ -197,7 +257,7 @@ class _CheckInCustomerValetScreenState
         const CheckInSectionTitle(text: 'CUSTOMER INFORMATION'),
         const SizedBox(height: CheckInCompactTokens.sectionGap),
         CheckInFormField(
-          label: 'FULL NAME',
+          label: 'FULL NAME (OPTIONAL)',
           child: CheckInTextField(
             controller: _fullNameCtrl,
             hint: 'Enter customer name',
@@ -205,7 +265,7 @@ class _CheckInCustomerValetScreenState
         ),
         const SizedBox(height: CheckInCompactTokens.fieldGap),
         CheckInFormField(
-          label: 'CONTACT NUMBER',
+          label: 'CONTACT NUMBER (OPTIONAL)',
           child: CheckInTextField(
             controller: _contactCtrl,
             keyboardType: TextInputType.phone,
@@ -217,7 +277,7 @@ class _CheckInCustomerValetScreenState
         const SizedBox(height: CheckInCompactTokens.sectionGap),
         _assignedValetDriverField(),
         const SizedBox(height: CheckInCompactTokens.fieldGap),
-        _dateTimeField(),
+        _dateTimeFields(),
         const SizedBox(height: CheckInCompactTokens.blockGap),
         Text('VALET TYPE', style: CheckInCompactTokens.inlineLabel()),
         const SizedBox(height: 6),
@@ -284,17 +344,67 @@ class _CheckInCustomerValetScreenState
   }
 }
 
-class _DateTimeReadOnly extends StatelessWidget {
-  const _DateTimeReadOnly({required this.text});
+class _DateTimeDisplay extends StatelessWidget {
+  const _DateTimeDisplay({required this.text, required this.icon});
 
   final String text;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
-    return AppReadOnlyField(
-      minHeight: CheckInCompactTokens.inputMinHeight,
-      padding: CheckInCompactTokens.inputPadding,
-      child: Text(text, style: CheckInCompactTokens.dateTimeAccent()),
+    return Semantics(
+      label: 'Check-in date',
+      readOnly: true,
+      child: AppReadOnlyField(
+        minHeight: CheckInCompactTokens.inputMinHeight,
+        padding: CheckInCompactTokens.inputPadding,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(text, style: CheckInCompactTokens.dateTimeAccent()),
+            ),
+            Icon(icon, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DateTimeInput extends StatelessWidget {
+  const _DateTimeInput({
+    required this.semanticsLabel,
+    required this.text,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String semanticsLabel;
+  final String text;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semanticsLabel,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: AppReadOnlyField(
+          minHeight: CheckInCompactTokens.inputMinHeight,
+          padding: CheckInCompactTokens.inputPadding,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(text, style: CheckInCompactTokens.dateTimeAccent()),
+              ),
+              Icon(icon, size: 20),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 /// Small cloud-off marker for rows/tickets not yet synced to the server.
 class UnsyncedCloudIcon extends StatelessWidget {

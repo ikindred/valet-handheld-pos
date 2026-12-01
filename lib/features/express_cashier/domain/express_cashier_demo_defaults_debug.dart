@@ -16,6 +16,6 @@ abstract final class ExpressCashierDemoDefaults {
   /// Unique per open/clear so debug saves do not collide on the server.
   static String uniqueVrNo() {
     final suffix = DateTime.now().millisecondsSinceEpoch % 1000000;
-    return 'EP${suffix.toString().padLeft(6, '0')}';
+    return suffix.toString().padLeft(6, '0');
   }
 }

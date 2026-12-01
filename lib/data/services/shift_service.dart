@@ -164,6 +164,16 @@ class ShiftService {
     required double closingCash,
     bool awaitRemoteClose = false,
   }) async {
+    final existing =
+        await (_db.select(_db.shifts)..where((s) => s.id.equals(shiftId)))
+            .getSingleOrNull();
+    if (existing == null) {
+      throw StateError('SHIFT_NOT_FOUND');
+    }
+    if (existing.status == 'closed' && existing.syncStatus == 'synced') {
+      return existing;
+    }
+
     final now = DateTime.now().toUtc().toIso8601String();
     await _db.transaction(() async {
       await (_db.update(_db.shifts)..where((s) => s.id.equals(shiftId))).write(
@@ -176,7 +186,10 @@ class ShiftService {
           );
       final updated =
           await (_db.select(_db.shifts)..where((s) => s.id.equals(shiftId)))
-              .getSingle();
+              .getSingleOrNull();
+      if (updated == null) {
+        throw StateError('SHIFT_NOT_FOUND');
+      }
       final payload = jsonEncode(shiftRowToJson(updated));
       await _db.into(_db.syncQueue).insert(
             SyncQueueCompanion.insert(
@@ -203,8 +216,16 @@ class ShiftService {
     } else {
       unawaited(remote);
     }
-    return (_db.select(_db.shifts)..where((s) => s.id.equals(shiftId)))
-        .getSingle();
+    final closed =
+        await (_db.select(_db.shifts)..where((s) => s.id.equals(shiftId)))
+            .getSingleOrNull();
+    if (closed != null) return closed;
+    return existing.copyWith(
+      closedAt: Value(now),
+      closingCash: Value(closingCash),
+      status: 'closed',
+      syncStatus: 'synced',
+    );
   }
 
   /// Closes the active shift for [localUserId], if any (no-op when none).
@@ -309,6 +330,20 @@ class ShiftService {
     }
   }
 
+  Future<void> _markShiftCloseSynced(String shiftId) async {
+    await (_db.update(_db.shifts)..where((s) => s.id.equals(shiftId))).write(
+      const ShiftsCompanion(syncStatus: Value('synced')),
+    );
+    await (_db.update(_db.syncQueue)
+          ..where(
+            (q) =>
+                q.queueTableName.equals('shifts') &
+                q.operation.equals('update') &
+                q.recordId.equals(shiftId),
+          ))
+        .write(const SyncQueueCompanion(syncStatus: Value('synced')));
+  }
+
   Future<void> _markShiftCreateSynced(
     String shiftId, {
     String? openedAt,
@@ -370,8 +405,11 @@ class ShiftService {
       );
       final code = res.statusCode ?? 0;
       if (code == 200 || code == 201) {
-        await (_db.update(_db.shifts)..where((s) => s.id.equals(shiftId)))
-            .write(const ShiftsCompanion(syncStatus: Value('synced')));
+        await _markShiftCloseSynced(shiftId);
+        return;
+      }
+      if (isCashSessionAlreadyClosedResponse(code, res.data)) {
+        await _markShiftCloseSynced(shiftId);
         return;
       }
       final msg = messageFromResponseData(res.data) ??

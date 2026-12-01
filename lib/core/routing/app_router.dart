@@ -35,6 +35,7 @@ import '../../features/express_cashier/state/express_cashier_cubit.dart';
 import '../../features/reports/presentation/reports_screen.dart';
 import '../../features/settings/presentation/settings_screen.dart';
 import '../../features/splash/presentation/splash_screen.dart';
+import '../../features/sync/state/sync_cubit.dart';
 import 'auth_router_guard.dart';
 import 'router_refresh_notifier.dart';
 
@@ -181,6 +182,7 @@ GoRouter createAppRouter(BuildContext context, RouterRefreshNotifier refresh) {
             ticketService: context.read<TicketService>(),
             transactionsApi: context.read<TransactionsApi>(),
             shiftService: context.read<ShiftService>(),
+            syncCubit: context.read<SyncCubit>(),
           ),
           child: const ExpressCashierScreen(),
         ),

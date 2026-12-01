@@ -191,7 +191,18 @@ class EscPosReceiptBuilder {
       bytes.addAll(gen.feed(1));
       bytes.addAll(_printLines('SHIFT CHECKOUTS', bold: true));
       bytes.addAll(_labeledRow('Total checkouts', '${data.checkoutCount}'));
+    }
 
+    bytes.addAll(gen.feed(1));
+    bytes.addAll(_printLines('SUCCEEDING', bold: true));
+    bytes.addAll(
+      _labeledRow('Succeeding vehicles', '${data.succeedingVehicleCount}'),
+    );
+    bytes.addAll(
+      _labeledRow('Total succeeding hours', data.succeedingHoursLabel),
+    );
+
+    if (!data.isExpressCashier) {
       bytes.addAll(gen.feed(1));
       bytes.addAll(_printLines('BY VEHICLE TYPE', bold: true));
       for (final row in data.vehicleTypeStats) {
@@ -271,16 +282,16 @@ class EscPosReceiptBuilder {
     return '$label\n${' ' * (width - value.length).clamp(0, width)}$value';
   }
 
-  /// Check-in ticket: all three parts concatenated (legacy / tests).
+  /// Check-in ticket: attendant+key-tag then customer copy (legacy / tests).
   List<int> buildCheckInReceipt(CheckInReceiptData data) {
     final bytes = <int>[];
-    for (var part = 1; part <= 3; part++) {
+    for (var part = 1; part <= 2; part++) {
       bytes.addAll(buildCheckInPartReceipt(data, part: part));
     }
     return bytes;
   }
 
-  /// Single tear-off part (1 = attendant, 2 = customer+QR, 3 = key tag).
+  /// Single tear-off part (1 = attendant + key tag, 2 = customer+QR).
   List<int> buildCheckInPartReceipt(
     CheckInReceiptData data, {
     required int part,
@@ -327,6 +338,15 @@ class EscPosReceiptBuilder {
             includeThankYouFooter: false,
           ),
         );
+        bytes.addAll(gen.feed(4));
+        bytes.addAll(
+          _keyTag(
+            ticketId: ticketId,
+            plate: plate,
+            slotLine: slotLine,
+            timeIn: timeIn,
+          ),
+        );
       case 2:
         bytes.addAll(
           _section(
@@ -353,12 +373,8 @@ class EscPosReceiptBuilder {
             compactLayout: true,
           ),
         );
-      case 3:
-        bytes.addAll(
-          _keyTag(ticketId: ticketId, plate: plate, slotLine: slotLine),
-        );
       default:
-        throw ArgumentError.value(part, 'part', 'must be 1, 2, or 3');
+        throw ArgumentError.value(part, 'part', 'must be 1 or 2');
     }
 
     bytes.addAll(gen.feed(6));
@@ -575,10 +591,13 @@ class EscPosReceiptBuilder {
     required String ticketId,
     required String plate,
     required String slotLine,
+    required String timeIn,
   }) {
     return [
       ..._printLines('CHECK-IN', align: PosAlign.center, bold: true),
       ..._printLines('KEY TAG', align: PosAlign.center, bold: true),
+      if (timeIn.trim().isNotEmpty)
+        ..._printLines(timeIn, align: PosAlign.center),
       ..._printLines(
         ticketId,
         align: PosAlign.center,

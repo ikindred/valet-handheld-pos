@@ -22,7 +22,7 @@ Map<String, dynamic> normalCheckInApiItem({
   required List<String> belongings,
   required List<Map<String, dynamic>> damages,
   required String vrNo,
-  required String signatureBase64,
+  String? signatureBase64,
   String signatureContentType = 'image/png',
   String? customerName,
   String? driverIn,
@@ -34,15 +34,19 @@ Map<String, dynamic> normalCheckInApiItem({
   final item = <String, dynamic>{
     'ticket_number': ticketNumber.trim(),
     'slot_id': slotId.trim(),
-    'contact_number': contactNumber,
     'valet_type': valetType,
     'vehicle': vehicle,
     'belongings': belongings,
     'damages': damages,
     'vr_no': vrNo.trim(),
-    'signature_base64': signatureBase64,
-    'signature_content_type': signatureContentType,
   };
+  final contact = contactNumber.trim();
+  if (contact.isNotEmpty) item['contact_number'] = contact;
+  final signature = signatureBase64?.trim() ?? '';
+  if (signature.isNotEmpty) {
+    item['signature_base64'] = signature;
+    item['signature_content_type'] = signatureContentType;
+  }
   final name = customerName?.trim();
   if (name != null && name.isNotEmpty) item['customer_name'] = name;
   final driver = driverIn?.trim();
@@ -69,6 +73,7 @@ Map<String, dynamic> expressCheckInApiItem({
   required String vrNo,
   String? driverIn,
   String? driverOut,
+  String? parkingType,
 }) {
   final plate = normalizePlateNumber(plateNumber).toUpperCase();
   final item = <String, dynamic>{
@@ -82,6 +87,10 @@ Map<String, dynamic> expressCheckInApiItem({
   final driverOutName = driverOut?.trim();
   if (driverOutName != null && driverOutName.isNotEmpty) {
     item['driver_out'] = driverOutName;
+  }
+  final parking = parkingType?.trim();
+  if (parking != null && parking.isNotEmpty) {
+    item['parking_type'] = parking;
   }
   return item;
 }
@@ -140,6 +149,7 @@ Future<Map<String, dynamic>> checkInQueuePayloadToApiItem(
       vrNo: vrNo,
       driverIn: body['driver_in']?.toString(),
       driverOut: body['driver_out']?.toString(),
+      parkingType: body['parking_type']?.toString(),
     );
   }
 
@@ -148,8 +158,8 @@ Future<Map<String, dynamic>> checkInQueuePayloadToApiItem(
       body['ticket_number']?.toString().trim() ??
       '';
   final path = body['signature_path']?.toString().trim() ?? '';
-  if (path.isEmpty) throw StateError('Queued check-in missing signature_path');
-  final signatureBase64 = await signatureFileToBase64(path);
+  final signatureBase64 =
+      path.isEmpty ? null : await signatureFileToBase64(path);
 
   final vehicleRaw = batchMapField(body['vehicle']);
   vehicleRaw.remove('vr_no');

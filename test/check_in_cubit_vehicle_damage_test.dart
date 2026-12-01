@@ -8,7 +8,7 @@ import 'package:valet_handheld_pos/features/check_in/state/check_in_cubit.dart';
 void main() {
   group('CheckInCubit vehicle damage', () {
     test('addDamageAt appends entry; removeDamage clears it', () {
-      final cubit = CheckInCubit();
+      final cubit = CheckInCubit(useDemoDefaults: false);
       cubit.selectDamageType(DamageType.scratch);
       cubit.addDamageAt(0.1, 0.2);
       expect(cubit.state.vehicleDamageEntries.length, 1);
@@ -21,7 +21,7 @@ void main() {
     });
 
     test('resetSession clears damage entries', () {
-      final cubit = CheckInCubit();
+      final cubit = CheckInCubit(useDemoDefaults: false);
       cubit.addDamageAt(0.5, 0.5);
       expect(cubit.state.vehicleDamageEntries.length, 1);
       cubit.resetSession();
@@ -29,7 +29,7 @@ void main() {
     });
 
     test('setCustomerSignatureCaptured and resetSession', () {
-      final cubit = CheckInCubit();
+      final cubit = CheckInCubit(useDemoDefaults: false);
       expect(cubit.state.hasCustomerSignature, isFalse);
       cubit.setCustomerSignatureCaptured(Uint8List.fromList([1, 2, 3]));
       expect(cubit.state.hasCustomerSignature, isTrue);
@@ -38,7 +38,7 @@ void main() {
     });
 
     test('clearLoggedDamage removes all entries', () {
-      final cubit = CheckInCubit();
+      final cubit = CheckInCubit(useDemoDefaults: false);
       cubit.addDamageAt(0.1, 0.2);
       cubit.addDamageAt(0.3, 0.4);
       expect(cubit.state.vehicleDamageEntries.length, 2);

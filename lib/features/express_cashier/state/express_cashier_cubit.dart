@@ -13,6 +13,7 @@ import '../../../data/repositories/auth_repository.dart';
 import '../../../data/services/check_in_sync_payload.dart';
 import '../../../data/services/shift_service.dart';
 import '../../../data/services/ticket_service.dart';
+import '../../sync/state/sync_cubit.dart';
 import 'express_cashier_state.dart';
 
 class ExpressCashierCubit extends Cubit<ExpressCashierState> {
@@ -21,16 +22,19 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
     required TicketService ticketService,
     required TransactionsApi transactionsApi,
     required ShiftService shiftService,
+    SyncCubit? syncCubit,
   })  : _auth = authRepository,
         _tickets = ticketService,
         _api = transactionsApi,
         _shifts = shiftService,
+        _sync = syncCubit,
         super(const ExpressCashierInitial());
 
   final AuthRepository _auth;
   final TicketService _tickets;
   final TransactionsApi _api;
   final ShiftService _shifts;
+  final SyncCubit? _sync;
 
   Shift? _activeShift;
 
@@ -40,35 +44,52 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
     );
   }
 
+  void _safeEmit(ExpressCashierState state) {
+    if (!isClosed) emit(state);
+  }
+
   Future<void> loadTransactions(int localUserId) async {
-    emit(const ExpressCashierLoading());
+    _safeEmit(const ExpressCashierLoading());
     try {
       final shift = await _auth.getOpenShiftForUser(localUserId);
+      if (isClosed) return;
       if (shift == null) {
-        emit(const ExpressCashierError('No open shift found. Open cash first.'));
+        _safeEmit(
+          const ExpressCashierError('No open shift found. Open cash first.'),
+        );
         return;
       }
       _activeShift = shift;
-      final rows = await _loadExpressTransactionsForShift(shift);
-      emit(
+      final rows = await _loadExpressTransactionsForShift(
+        shift,
+        syncFromServer: true,
+      );
+      if (isClosed) return;
+      _safeEmit(
         ExpressCashierLoaded(
           transactions: _sortedExpressTransactions(rows),
         ),
       );
     } catch (e) {
-      emit(ExpressCashierError(e.toString()));
+      if (isClosed) return;
+      _safeEmit(ExpressCashierError(e.toString()));
     }
   }
 
-  Future<List<Ticket>> _loadExpressTransactionsForShift(Shift shift) async {
-    final session = await _auth.getActiveSession();
-    final token = session?.authToken?.trim() ?? '';
-    if (token.isNotEmpty) {
-      await _tickets.syncExpressTransactionsForToday(
-        token: token,
-        shiftId: shift.id,
-        userId: shift.userId,
-      );
+  Future<List<Ticket>> _loadExpressTransactionsForShift(
+    Shift shift, {
+    required bool syncFromServer,
+  }) async {
+    if (syncFromServer) {
+      final session = await _auth.getActiveSession();
+      final token = session?.authToken?.trim() ?? '';
+      if (token.isNotEmpty) {
+        await _tickets.syncExpressTransactionsForToday(
+          token: token,
+          shiftId: shift.id,
+          userId: shift.userId,
+        );
+      }
     }
     return _tickets.expressTicketsForShift(
       shift.id,
@@ -84,11 +105,12 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
     required String vrNo,
     String? driverIn,
     String? driverOut,
+    String? parkingType,
   }) async {
     final current = state;
     final loaded = current is ExpressCashierLoaded ? current : null;
     if (loaded != null) {
-      emit(loaded.copyWith(isSaving: true));
+      _safeEmit(loaded.copyWith(isSaving: true));
     }
 
     try {
@@ -117,8 +139,11 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
       }
 
       var shift = _activeShift ?? await _auth.getOpenShiftForUser(localUserId);
+      if (isClosed) return;
       if (shift == null) {
-        emit(const ExpressCashierError('No open shift found. Open cash first.'));
+        _safeEmit(
+          const ExpressCashierError('No open shift found. Open cash first.'),
+        );
         return;
       }
       _activeShift = shift;
@@ -130,6 +155,7 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
 
       final driverInName = driverIn?.trim();
       final driverOutName = driverOut?.trim();
+      final parkingTypeValue = parkingType?.trim();
 
       await _tickets.persistExpressCheckInLocally(
         ticketId: ticket,
@@ -141,6 +167,7 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
         vrNo: vr,
         driverIn: driverInName,
         driverOut: driverOutName,
+        parkingType: parkingTypeValue,
       );
 
       final session = await _auth.getActiveSession();
@@ -157,6 +184,7 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
             vrNo: vr,
             driverIn: driverInName,
             driverOut: driverOutName,
+            parkingType: parkingTypeValue,
           );
           final serverId = response.id.trim();
           if (serverId.isEmpty) {
@@ -215,8 +243,23 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
             vrNo: vr,
             driverIn: driverInName,
             driverOut: driverOutName,
+            parkingType: parkingTypeValue,
           ),
         );
+        // Best-effort upload while Online — do not wait on Save UX beyond this.
+        final sync = _sync;
+        if (sync != null) {
+          try {
+            await sync.flush();
+          } catch (e, st) {
+            ValetLog.error(
+              'ExpressCashierCubit.save',
+              'flush after enqueue failed ticket=$ticket',
+              e,
+              st,
+            );
+          }
+        }
       }
 
       final rows = await _tickets.expressTicketsForShift(
@@ -224,27 +267,32 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
         userId: shift.userId,
       );
       final transactions = _sortedExpressTransactions(rows);
-      emit(ExpressCashierSaved(ticketId: ticket, transactions: transactions));
+      if (isClosed) return;
+      _safeEmit(ExpressCashierSaved(ticketId: ticket, transactions: transactions));
     } on StateError catch (e) {
-      emit(ExpressCashierError(e.message));
+      if (isClosed) return;
+      _safeEmit(ExpressCashierError(e.message));
     } on VrNumberAlreadyUsedException catch (_) {
       if (loaded != null) {
-        emit(loaded.copyWith(isSaving: false));
+        _safeEmit(loaded.copyWith(isSaving: false));
       }
-      emit(const ExpressCashierError('This VR number is already in use.'));
+      _safeEmit(const ExpressCashierError('This VR number is already in use.'));
     } on CheckInValidationException catch (e) {
-      emit(ExpressCashierError(e.message));
+      if (isClosed) return;
+      _safeEmit(ExpressCashierError(e.message));
     } on DioException catch (e) {
-      emit(ExpressCashierError(
+      if (isClosed) return;
+      _safeEmit(ExpressCashierError(
         e.response?.data?.toString() ?? e.message ?? 'Save failed.',
       ));
     } catch (e) {
-      emit(ExpressCashierError(e.toString()));
+      if (isClosed) return;
+      _safeEmit(ExpressCashierError(e.toString()));
     }
   }
 
   void restoreLoadedAfterSave(List<ExpressCashierTransaction> transactions) {
-    emit(ExpressCashierLoaded(transactions: transactions));
+    _safeEmit(ExpressCashierLoaded(transactions: transactions));
   }
 
   Future<ExpressVoidResult> voidTransaction({
@@ -258,6 +306,24 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
     );
     await reloadTransactionsFromDb(localUserId);
     return result;
+  }
+
+  /// Adjusts amount (online when possible, otherwise queues for sync).
+  Future<({double amount, ExpressAmountAdjustResult result})> adjustAmount({
+    required int localUserId,
+    required String ticketId,
+    required double amount,
+    String? reason,
+  }) async {
+    final result = await _tickets.adjustExpressTicketAmount(
+      localTicketId: ticketId,
+      amount: amount,
+      reason: reason,
+    );
+    final local = await _tickets.ticketById(ticketId.trim());
+    final updatedAmount = local?.fee ?? amount;
+    await reloadTransactionsFromDb(localUserId);
+    return (amount: updatedAmount, result: result);
   }
 
   /// Refreshes the transaction list from local DB without a loading spinner
@@ -276,8 +342,12 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
       final shift = _activeShift ?? await _auth.getOpenShiftForUser(localUserId);
       if (shift == null) return;
       _activeShift = shift;
-      final rows = await _loadExpressTransactionsForShift(shift);
-      emit(
+      final rows = await _loadExpressTransactionsForShift(
+        shift,
+        syncFromServer: false,
+      );
+      if (isClosed) return;
+      _safeEmit(
         loaded.copyWith(
           transactions: _sortedExpressTransactions(rows),
           isSaving: false,
@@ -295,9 +365,9 @@ class ExpressCashierCubit extends Cubit<ExpressCashierState> {
 
   void _failValidation(String message, ExpressCashierLoaded? loaded) {
     if (loaded != null) {
-      emit(loaded.copyWith(isSaving: false));
+      _safeEmit(loaded.copyWith(isSaving: false));
     }
-    emit(ExpressCashierError(message));
+    _safeEmit(ExpressCashierError(message));
   }
 
   static bool _isUncertainNetworkDio(DioException e) {

@@ -51,7 +51,7 @@ class PhilippineTime {
     final s = raw.trim();
     if (s.isEmpty) return false;
     if (s.endsWith('Z')) return true;
-    return RegExp(r'[+-]\d{2}:\d{2}$').hasMatch(s);
+    return RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
   }
 
   /// Converts a UTC instant to Manila wall-clock components for display.
@@ -84,10 +84,59 @@ class PhilippineTime {
     return parseWallIso(s);
   }
 
-  /// Epoch seconds (UTC) → Manila wall [DateTime] for labels.
-  static DateTime fromUnixSeconds(int seconds) => fromUtc(
-        DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true),
+  /// Table/API clock → Manila wall [DateTime].
+  ///
+  /// UTC/`+offset` ISO → Manila; `HH:mm` → today's Manila wall; Drift wall ISO → as-is.
+  static DateTime fromApiClock(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return now();
+    if (isApiInstant(s) || s.contains('T')) {
+      return fromApiIso(s);
+    }
+    final ampm = RegExp(
+      r'^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])$',
+    ).firstMatch(s);
+    if (ampm != null) {
+      var h = int.parse(ampm.group(1)!);
+      final m = int.parse(ampm.group(2)!);
+      final isPm = ampm.group(3)!.toUpperCase() == 'PM';
+      if (isPm && h < 12) h += 12;
+      if (!isPm && h == 12) h = 0;
+      final ph = now();
+      return DateTime(
+        ph.year,
+        ph.month,
+        ph.day,
+        h.clamp(0, 23),
+        m.clamp(0, 59),
       );
+    }
+    final hm = RegExp(r'^(\d{1,2}):(\d{2})(?::(\d{2}))?$').firstMatch(s);
+    if (hm != null) {
+      final h = int.parse(hm.group(1)!).clamp(0, 23);
+      final m = int.parse(hm.group(2)!).clamp(0, 59);
+      final ph = now();
+      return DateTime(ph.year, ph.month, ph.day, h, m);
+    }
+    return fromApiIso(s);
+  }
+
+  static DateTime? tryFromApiClock(String? raw) {
+    final s = raw?.trim() ?? '';
+    if (s.isEmpty) return null;
+    return fromApiClock(s);
+  }
+
+  /// `HH:mm` (24-hour / military) from Manila wall components.
+  static String formatMilitaryHm(DateTime phWall) {
+    final h = phWall.hour.toString().padLeft(2, '0');
+    final m = phWall.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  /// Epoch seconds (UTC) → Manila wall [DateTime] for labels.
+  static DateTime fromUnixSeconds(int seconds) =>
+      fromUtc(DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true));
 
   /// Normalize API / Drift check-in strings to Manila wall storage (no `Z`).
   static String normalizeCheckInStorage(String raw) {
@@ -116,11 +165,38 @@ class PhilippineTime {
     ).subtract(_utcOffset);
   }
 
+  /// UTC API instant for a date/time selected as Manila wall-clock components.
+  static String wallTimeToApiIso(DateTime phWall) =>
+      wallComponentsToUtc(phWall).toIso8601String();
+
+  static bool isFutureWallTime(DateTime value, {DateTime? now}) =>
+      value.isAfter(now ?? PhilippineTime.now());
+
+  /// Replaces only the calendar portion of a Manila wall-clock value.
+  static DateTime replaceWallDate(DateTime current, DateTime date) => DateTime(
+    date.year,
+    date.month,
+    date.day,
+    current.hour,
+    current.minute,
+    current.second,
+    current.millisecond,
+  );
+
+  /// Replaces only the clock portion of a Manila wall-clock value.
+  static DateTime replaceWallTime(
+    DateTime current, {
+    required int hour,
+    required int minute,
+  }) => DateTime(current.year, current.month, current.day, hour, minute);
+
   /// Epoch seconds for PH midnight on the check-in calendar day (API `start_date`).
   static int parkingDateUnixSeconds(DateTime phWall) {
-    return DateTime.utc(phWall.year, phWall.month, phWall.day)
-        .subtract(_utcOffset)
-        .millisecondsSinceEpoch ~/
+    return DateTime.utc(
+          phWall.year,
+          phWall.month,
+          phWall.day,
+        ).subtract(_utcOffset).millisecondsSinceEpoch ~/
         1000;
   }
 

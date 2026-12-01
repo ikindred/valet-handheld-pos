@@ -39,7 +39,53 @@ void main() {
       expect(merged.last.ticketId, 'TKT-260626-AAAA');
     });
 
-      test('skips synced local rows and server duplicates', () {
+    test('keeps synced local rows that are missing from the server page', () {
+      final otherShiftLocal = ReportsTicketRow(
+        ticketId: 'TKT-260626-CCCC',
+        plate: 'DEF1111',
+        vehicle: 'Mazda 3 · Red',
+        timeIn: DateTime(2026, 6, 26, 8, 0),
+        duration: const Duration(hours: 2),
+        slot: 'L03',
+        status: ReportsTicketRowStatus.checkedOut,
+        timeOut: DateTime(2026, 6, 26, 10, 0),
+        isSynced: true,
+      );
+
+      final merged = TransactionListMerge.mergeReportsRows(
+        server: [serverRow],
+        local: [otherShiftLocal],
+      );
+
+      expect(
+        merged.map((r) => r.ticketId),
+        containsAll(['TKT-260626-AAAA', 'TKT-260626-CCCC']),
+      );
+    });
+
+    test('prefers matched local calendar time over server clock', () {
+      final local = ReportsTicketRow(
+        ticketId: 'TKT-260626-AAAA',
+        serverTransactionId: 'uuid-server-1',
+        plate: 'ABC1234',
+        vehicle: 'Toyota Vios · White',
+        timeIn: DateTime(2026, 6, 25, 22, 0),
+        duration: const Duration(hours: 11),
+        slot: 'L01',
+        status: ReportsTicketRowStatus.parked,
+        isSynced: true,
+      );
+
+      final merged = TransactionListMerge.mergeReportsRows(
+        server: [serverRow],
+        local: [local],
+      );
+
+      expect(merged, hasLength(1));
+      expect(merged.single.timeIn, DateTime(2026, 6, 25, 22, 0));
+    });
+
+    test('skips duplicate local overlays of the same server row', () {
       final syncedLocal = ReportsTicketRow(
         ticketId: 'TKT-260626-AAAA',
         serverTransactionId: 'uuid-server-1',
@@ -69,6 +115,74 @@ void main() {
 
       expect(merged, hasLength(1));
       expect(merged.single.ticketId, 'TKT-260626-AAAA');
+    });
+
+    test('keeps server checkout over a stale local parked row', () {
+      final staleParked = ReportsTicketRow(
+        ticketId: 'TKT-260626-AAAA',
+        serverTransactionId: 'uuid-server-1',
+        plate: 'ABC1234',
+        vehicle: 'Toyota Vios · White',
+        timeIn: DateTime(2026, 6, 26, 9, 0),
+        duration: const Duration(hours: 1),
+        slot: 'L01',
+        status: ReportsTicketRowStatus.parked,
+        isSynced: true,
+      );
+      final checkedOutServer = ReportsTicketRow(
+        ticketId: 'TKT-260626-AAAA',
+        serverTransactionId: 'uuid-server-1',
+        plate: 'ABC1234',
+        vehicle: 'Toyota Vios · White',
+        timeIn: DateTime(2026, 6, 26, 9, 0),
+        timeOut: DateTime(2026, 6, 26, 10, 0),
+        duration: const Duration(hours: 1),
+        slot: 'L01',
+        status: ReportsTicketRowStatus.checkedOut,
+        isSynced: true,
+      );
+
+      final merged = TransactionListMerge.mergeReportsRows(
+        server: [checkedOutServer],
+        local: [staleParked],
+      );
+
+      expect(merged, hasLength(1));
+      expect(merged.single.status, ReportsTicketRowStatus.checkedOut);
+    });
+
+    test('keeps server checkout over a stale local parked row', () {
+      final staleParked = ReportsTicketRow(
+        ticketId: 'TKT-260626-AAAA',
+        serverTransactionId: 'uuid-server-1',
+        plate: 'ABC1234',
+        vehicle: 'Toyota Vios · White',
+        timeIn: DateTime(2026, 6, 26, 9, 0),
+        duration: const Duration(hours: 1),
+        slot: 'L01',
+        status: ReportsTicketRowStatus.parked,
+        isSynced: true,
+      );
+      final checkedOutServer = ReportsTicketRow(
+        ticketId: 'TKT-260626-AAAA',
+        serverTransactionId: 'uuid-server-1',
+        plate: 'ABC1234',
+        vehicle: 'Toyota Vios · White',
+        timeIn: DateTime(2026, 6, 26, 9, 0),
+        timeOut: DateTime(2026, 6, 26, 10, 0),
+        duration: const Duration(hours: 1),
+        slot: 'L01',
+        status: ReportsTicketRowStatus.checkedOut,
+        isSynced: true,
+      );
+
+      final merged = TransactionListMerge.mergeReportsRows(
+        server: [checkedOutServer],
+        local: [staleParked],
+      );
+
+      expect(merged, hasLength(1));
+      expect(merged.single.status, ReportsTicketRowStatus.checkedOut);
     });
 
     test('prefers local void over active server row', () {

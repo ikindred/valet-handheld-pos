@@ -16,6 +16,7 @@ import '../domain/reports_date_query.dart';
 import '../domain/reports_format.dart';
 import '../domain/reports_models.dart';
 import '../domain/reports_row_builder.dart';
+import '../domain/reports_table_filters.dart';
 import '../../../shared/domain/transaction_list_merge.dart';
 
 /// Lightweight shift context for reports (flat-block hours, open-shift gate).
@@ -144,6 +145,7 @@ class ReportsCubit extends Cubit<ReportsState> {
   final TransactionsApi _api;
   final RateService _rates;
   final SyncCubit? _sync;
+  var _loadGen = 0;
 
   Future<void> _flushPendingOfflineMutations() async {
     final sync = _sync;
@@ -151,17 +153,6 @@ class ReportsCubit extends Cubit<ReportsState> {
     if (await sync.pendingCount() > 0) {
       await sync.flush();
     }
-  }
-
-  /// Maps Reports filter labels to Swagger `status` values on
-  /// `GET /api/v1/reports/transactions`.
-  static String? apiStatusFromUiFilter(String filter) {
-    return switch (filter) {
-      'Parked' => 'active',
-      'Long Stay' => 'long_stay',
-      'Checked Out' => 'completed',
-      _ => null,
-    };
   }
 
   Future<ReportsShiftContext> _shiftContext(Session session) async {
@@ -184,31 +175,15 @@ class ReportsCubit extends Cubit<ReportsState> {
   List<ReportsTicketRow> _filterLocalRows({
     required List<ReportsTicketRow> rows,
     required ReportsListQuery query,
+    required ReportsShiftContext shift,
   }) {
-    final needle = query.search.trim().toLowerCase();
-    return rows
-        .where((r) {
-          if (needle.isEmpty) return true;
-          return r.ticketId.toLowerCase().contains(needle) ||
-              r.plate.toLowerCase().contains(needle) ||
-              r.vehicle.toLowerCase().contains(needle);
-        })
-        .where((r) => _matchesUiStatus(r, query.statusFilter))
-        .where((r) {
-          final range = query.dateRange;
-          if (range == null) return true;
-          return ReportsDateQuery.containsCheckIn(r.timeIn, range);
-        })
-        .toList(growable: false);
-  }
-
-  static bool _matchesUiStatus(ReportsTicketRow r, String filter) {
-    return switch (filter) {
-      'Parked' => r.status == ReportsTicketRowStatus.parked,
-      'Long Stay' => r.status == ReportsTicketRowStatus.longStay,
-      'Checked Out' => r.status == ReportsTicketRowStatus.checkedOut,
-      _ => true,
-    };
+    return ReportsTableFilters.apply(
+      rows: rows,
+      search: query.search,
+      statusFilter: query.statusFilter,
+      dateRange: query.dateRange,
+      flatBlockHours: shift.flatBlockHours,
+    );
   }
 
   Future<List<ReportsTicketRow>> _localRows({
@@ -235,7 +210,7 @@ class ReportsCubit extends Cubit<ReportsState> {
           ),
         )
         .toList(growable: false);
-    return _filterLocalRows(rows: built, query: query);
+    return _filterLocalRows(rows: built, query: query, shift: shift);
   }
 
   DateTimeRange _todayRange() {
@@ -246,13 +221,18 @@ class ReportsCubit extends Cubit<ReportsState> {
 
   /// Loads transactions from `GET /reports/transactions` when online; else local Drift.
   Future<void> load(ReportsListQuery query, {bool append = false}) async {
+    final gen = ++_loadGen;
+    bool stale() => gen != _loadGen;
+
     final session = await _auth.getActiveSession();
+    if (stale()) return;
     if (session == null) {
       emit(const ReportsError('No active session.'));
       return;
     }
 
     final shift = await _shiftContext(session);
+    if (stale()) return;
     if (!shift.hasOpenShift) {
       emit(
         ReportsLoaded(
@@ -269,9 +249,11 @@ class ReportsCubit extends Cubit<ReportsState> {
     }
 
     final openShift = await _auth.getOpenShiftForUser(session.userId);
+    if (stale()) return;
     if (openShift != null) {
       await _tickets.purgeOrphanedDrafts(openShift.id);
     }
+    if (stale()) return;
 
     final prev = state;
     if (append && prev is ReportsLoaded) {
@@ -292,22 +274,21 @@ class ReportsCubit extends Cubit<ReportsState> {
     if (canUseApi) {
       try {
         await _flushPendingOfflineMutations();
+        if (stale()) return;
         final range = query.dateRange;
         final dateBounds =
             range != null ? ReportsDateQuery.apiBounds(range) : null;
-        final page = await _api.fetchReportsTransactions(
+        final serverRows = await _api.fetchAllReportsTransactions(
           token: token,
-          search: query.search,
-          status: apiStatusFromUiFilter(query.statusFilter),
           dateFrom: dateBounds?.dateFrom,
           dateTo: dateBounds?.dateTo,
-          limit: query.limit,
-          page: query.page,
+          limit: 200,
         );
 
         final serverUserId =
             await _auth.serverUserIdForLocalAccount(session.userId);
-        final filteredRows = page.rows
+        if (stale()) return;
+        final cashierRows = serverRows
             .where(
               (r) =>
                   r.cashierId == null ||
@@ -315,9 +296,14 @@ class ReportsCubit extends Cubit<ReportsState> {
                   r.cashierId == serverUserId,
             )
             .toList();
+        final filteredRows = _filterLocalRows(
+          rows: cashierRows,
+          query: query,
+          shift: shift,
+        );
 
         if (openShift != null) {
-          final cacheRows = filteredRows
+          final cacheRows = cashierRows
               .map(_reportsRowCacheJson)
               .where((m) => (m['id']?.toString().trim().isNotEmpty ?? false))
               .toList();
@@ -325,12 +311,13 @@ class ReportsCubit extends Cubit<ReportsState> {
             await _tickets.cacheTransactionsFromServerJsonList(
               rows: cacheRows,
               shiftId: openShift.id,
+              skipClosedHistory: true,
             );
           }
         }
+        if (stale()) return;
 
         List<ReportsTicketRow> merged;
-        var adjustedTotal = page.total;
         if (append && prev is ReportsLoaded) {
           merged = [...prev.rows, ...filteredRows];
         } else {
@@ -343,18 +330,22 @@ class ReportsCubit extends Cubit<ReportsState> {
             server: filteredRows,
             local: local,
           );
-          final extras = merged.length - filteredRows.length;
-          if (extras > 0) adjustedTotal = page.total + extras;
+          merged = _filterLocalRows(
+            rows: merged,
+            query: query,
+            shift: shift,
+          );
+          if (stale()) return;
         }
 
         emit(
           ReportsLoaded(
             rows: merged,
             shift: shift,
-            total: adjustedTotal,
-            page: page.page,
-            totalPages: page.totalPages,
-            limit: page.limit,
+            total: merged.length,
+            page: 1,
+            totalPages: 1,
+            limit: query.limit,
             isOffline: false,
             usedLocalFallback: false,
           ),
@@ -367,6 +358,7 @@ class ReportsCubit extends Cubit<ReportsState> {
             shift: shift,
             query: query,
           );
+          if (stale()) return;
           emit(
             ReportsLoaded(
               rows: local,
@@ -385,6 +377,7 @@ class ReportsCubit extends Cubit<ReportsState> {
           return;
         }
         if (prev is ReportsLoaded) {
+          if (stale()) return;
           emit(
             prev.copyWith(
               isLoadingMore: false,
@@ -401,6 +394,7 @@ class ReportsCubit extends Cubit<ReportsState> {
       shift: shift,
       query: query,
     );
+    if (stale()) return;
     emit(
       ReportsLoaded(
         rows: local,

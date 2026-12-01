@@ -21,17 +21,12 @@ class ReceiptPartState {
 const initialReceiptParts = [
   ReceiptPartState(
     part: 1,
-    label: 'Attendant Copy',
+    label: 'Attendant Copy + Key Tag',
     status: ReceiptPartStatus.pending,
   ),
   ReceiptPartState(
     part: 2,
     label: 'Customer Claim Stub',
-    status: ReceiptPartStatus.pending,
-  ),
-  ReceiptPartState(
-    part: 3,
-    label: 'Key Tag',
     status: ReceiptPartStatus.pending,
   ),
 ];

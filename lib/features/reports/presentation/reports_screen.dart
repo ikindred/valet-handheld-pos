@@ -288,7 +288,7 @@ class _ReportsTransactionsBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final countLabel = state.usedLocalFallback ? state.rows.length : state.total;
+    final countLabel = state.rows.length;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),

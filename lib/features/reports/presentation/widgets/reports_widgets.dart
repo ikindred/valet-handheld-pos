@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/unsynced_cloud_icon.dart';
@@ -18,12 +18,12 @@ abstract final class ReportsStyles {
   static const Color rowDivider = Color(0x1F000000);
 
   static TextStyle tabActive() => GoogleFonts.poppins(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.6,
-        color: DashboardStyles.orange,
-        height: 1.2,
-      );
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.6,
+    color: DashboardStyles.orange,
+    height: 1.2,
+  );
 
   static TextStyle cardSectionTitle() => DashboardStyles.sectionTitle();
 
@@ -31,20 +31,19 @@ abstract final class ReportsStyles {
 
   static TextStyle filterValue() => DashboardStyles.transactionLine();
 
-  static TextStyle ticketId() => DashboardStyles.transactionLinePrimary().copyWith(
-        color: DashboardStyles.orange,
-        fontSize: 10,
-      );
+  static TextStyle ticketId() => DashboardStyles.transactionLinePrimary()
+      .copyWith(color: DashboardStyles.orange, fontSize: 10);
 
   static TextStyle tableHeader() => GoogleFonts.poppins(
-        fontSize: 9,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.3,
-        color: AppColors.textSecondary,
-        height: 1.2,
-      );
+    fontSize: 9,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+    color: AppColors.textSecondary,
+    height: 1.2,
+  );
 
-  static TextStyle tableCell() => DashboardStyles.transactionLine().copyWith(fontSize: 11);
+  static TextStyle tableCell() =>
+      DashboardStyles.transactionLine().copyWith(fontSize: 11);
 
   static TextStyle durationNormal() =>
       DashboardStyles.transactionLine().copyWith(color: DashboardStyles.green);
@@ -60,7 +59,10 @@ abstract final class ReportsStyles {
     );
   }
 
-  static BoxDecoration filterBoxDecorationOf(BuildContext context, {Color? fill}) {
+  static BoxDecoration filterBoxDecorationOf(
+    BuildContext context, {
+    Color? fill,
+  }) {
     final c = AppThemeColors.of(context);
     return BoxDecoration(
       color: fill ?? c.inputFill,
@@ -69,33 +71,29 @@ abstract final class ReportsStyles {
     );
   }
 
-  static TextStyle tableHeaderOf(BuildContext context) => tableHeader().copyWith(
-        color: AppThemeColors.of(context).textSecondary,
-      );
+  static TextStyle tableHeaderOf(BuildContext context) =>
+      tableHeader().copyWith(color: AppThemeColors.of(context).textSecondary);
 
-  static TextStyle tableCellOf(BuildContext context) =>
-      GoogleFonts.poppins(
-        fontSize: 11,
-        fontWeight: FontWeight.w400,
-        color: AppThemeColors.of(context).textSecondary,
-        height: 1.25,
-      );
+  static TextStyle tableCellOf(BuildContext context) => GoogleFonts.poppins(
+    fontSize: 11,
+    fontWeight: FontWeight.w400,
+    color: AppThemeColors.of(context).textSecondary,
+    height: 1.25,
+  );
 
-  static TextStyle filterValueOf(BuildContext context) =>
-      GoogleFonts.poppins(
-        fontSize: 12,
-        fontWeight: FontWeight.w500,
-        color: AppThemeColors.of(context).textPrimary,
-        height: 1.25,
-      );
+  static TextStyle filterValueOf(BuildContext context) => GoogleFonts.poppins(
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: AppThemeColors.of(context).textPrimary,
+    height: 1.25,
+  );
 
-  static TextStyle ticketIdOf(BuildContext context) =>
-      GoogleFonts.poppins(
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
-        color: DashboardStyles.orange,
-        height: 1.2,
-      );
+  static TextStyle ticketIdOf(BuildContext context) => GoogleFonts.poppins(
+    fontSize: 10,
+    fontWeight: FontWeight.w600,
+    color: DashboardStyles.orange,
+    height: 1.2,
+  );
 
   static TextStyle cardSectionTitleOf(BuildContext context) =>
       DashboardStyles.sectionTitleOf(context);
@@ -118,10 +116,7 @@ class _FilterControlShell extends StatelessWidget {
         decoration: ReportsStyles.filterBoxDecorationOf(context),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: child,
-          ),
+          child: Align(alignment: Alignment.centerLeft, child: child),
         ),
       ),
     );
@@ -167,6 +162,7 @@ class ReportsTransactionsFilterBar extends StatelessWidget {
     this.onStatusFilterChanged,
     this.onDateRangeTap,
     this.onDateRangeClear,
+    this.showDateFilter = true,
   });
 
   final TextEditingController searchController;
@@ -175,6 +171,7 @@ class ReportsTransactionsFilterBar extends StatelessWidget {
   final ValueChanged<String>? onStatusFilterChanged;
   final VoidCallback? onDateRangeTap;
   final VoidCallback? onDateRangeClear;
+  final bool showDateFilter;
 
   @override
   Widget build(BuildContext context) {
@@ -208,15 +205,22 @@ class ReportsTransactionsFilterBar extends StatelessWidget {
               const SizedBox(height: 8),
               _FilterDropdown(
                 value: statusFilter,
-                items: const ['All Status', 'Parked', 'Long Stay', 'Checked Out'],
+                items: const [
+                  'All Status',
+                  'Parked',
+                  'Long Stay',
+                  'Checked Out',
+                ],
                 onChanged: onStatusFilterChanged,
               ),
-              const SizedBox(height: 8),
-              _DateRangeField(
-                label: dateRangeLabel,
-                onTap: onDateRangeTap,
-                onClear: onDateRangeClear,
-              ),
+              if (showDateFilter) ...[
+                const SizedBox(height: 8),
+                _DateRangeField(
+                  label: dateRangeLabel,
+                  onTap: onDateRangeTap,
+                  onClear: onDateRangeClear,
+                ),
+              ],
             ],
           );
         }
@@ -230,19 +234,26 @@ class ReportsTransactionsFilterBar extends StatelessWidget {
               flex: 3,
               child: _FilterDropdown(
                 value: statusFilter,
-                items: const ['All Status', 'Parked', 'Long Stay', 'Checked Out'],
+                items: const [
+                  'All Status',
+                  'Parked',
+                  'Long Stay',
+                  'Checked Out',
+                ],
                 onChanged: onStatusFilterChanged,
               ),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 4,
-              child: _DateRangeField(
-                label: dateRangeLabel,
-                onTap: onDateRangeTap,
-                onClear: onDateRangeClear,
+            if (showDateFilter) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 4,
+                child: _DateRangeField(
+                  label: dateRangeLabel,
+                  onTap: onDateRangeTap,
+                  onClear: onDateRangeClear,
+                ),
               ),
-            ),
+            ],
           ],
         );
       },
@@ -258,6 +269,7 @@ class ReportsTransactionsTableCard extends StatelessWidget {
     this.onRowTap,
     this.onRefresh,
     this.isRefreshing = false,
+    this.dateLabel,
   });
 
   final int rowCount;
@@ -265,9 +277,13 @@ class ReportsTransactionsTableCard extends StatelessWidget {
   final void Function(ReportsTicketRow row)? onRowTap;
   final VoidCallback? onRefresh;
   final bool isRefreshing;
+  final String? dateLabel;
 
   @override
   Widget build(BuildContext context) {
+    final trimmedDateLabel = dateLabel?.trim() ?? '';
+    final hasDateLabel = trimmedDateLabel.isNotEmpty;
+
     return Container(
       width: double.infinity,
       decoration: DashboardStyles.cardDecorationOf(context),
@@ -281,31 +297,55 @@ class ReportsTransactionsTableCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     'TRANSACTIONS ($rowCount)'.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: ReportsStyles.cardSectionTitleOf(context),
                   ),
                 ),
-                if (onRefresh != null)
-                  IconButton(
-                    onPressed: isRefreshing ? null : onRefresh,
-                    tooltip: 'Refresh',
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    icon: isRefreshing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            LucideIcons.refreshCw,
-                            size: 18,
-                            color: DashboardStyles.grey500,
+                const SizedBox(width: 12),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hasDateLabel)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Text(
+                            trimmedDateLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            style: ReportsStyles.filterHint(),
                           ),
-                  ),
+                        ),
+                      ),
+                    if (onRefresh != null)
+                      IconButton(
+                        onPressed: isRefreshing ? null : onRefresh,
+                        tooltip: 'Refresh',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        icon: isRefreshing
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Icon(
+                                LucideIcons.refreshCw,
+                                size: 18,
+                                color: DashboardStyles.grey500,
+                              ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -321,7 +361,11 @@ class ReportsTransactionsTableCard extends StatelessWidget {
           else
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Divider(height: 1, thickness: 1, color: ReportsStyles.rowDivider),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: ReportsStyles.rowDivider,
+              ),
             ),
           if (rows.isNotEmpty)
             Padding(
@@ -354,7 +398,11 @@ class _FilterDropdown extends StatelessWidget {
           isExpanded: true,
           isDense: true,
           style: ReportsStyles.filterValueOf(context),
-          icon: Icon(Icons.expand_more, color: DashboardStyles.grey500, size: 20),
+          icon: Icon(
+            Icons.expand_more,
+            color: DashboardStyles.grey500,
+            size: 20,
+          ),
           items: items
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
               .toList(),
@@ -389,7 +437,9 @@ class _DateRangeField extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: hasLabel
-                      ? ReportsStyles.filterValueOf(context).copyWith(fontSize: 11)
+                      ? ReportsStyles.filterValueOf(
+                          context,
+                        ).copyWith(fontSize: 11)
                       : ReportsStyles.filterHint().copyWith(fontSize: 11),
                 ),
               ),
@@ -430,10 +480,7 @@ class _DateRangeField extends StatelessWidget {
 }
 
 class _ReportsTransactionsTable extends StatelessWidget {
-  const _ReportsTransactionsTable({
-    required this.rows,
-    this.onRowTap,
-  });
+  const _ReportsTransactionsTable({required this.rows, this.onRowTap});
 
   final List<ReportsTicketRow> rows;
   final void Function(ReportsTicketRow row)? onRowTap;
@@ -472,7 +519,11 @@ class _ReportsTransactionsTable extends StatelessWidget {
                 children: [
                   _DataRow(row: rows[i], onTap: onRowTap),
                   if (i < rows.length - 1)
-                    const Divider(height: 1, thickness: 1, color: ReportsStyles.rowDivider),
+                    const Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: ReportsStyles.rowDivider,
+                    ),
                 ],
               );
             }),
@@ -495,7 +546,9 @@ class _HeaderRow extends StatelessWidget {
               flex: _flexForColumn(i),
               child: Padding(
                 padding: EdgeInsets.only(
-                  right: i < _ReportsTransactionsTable._headers.length - 1 ? 8 : 0,
+                  right: i < _ReportsTransactionsTable._headers.length - 1
+                      ? 8
+                      : 0,
                 ),
                 child: Text(
                   _ReportsTransactionsTable._headers[i],
@@ -621,16 +674,16 @@ class _DataRow extends StatelessWidget {
 }
 
 int _flexForColumn(int index) => switch (index) {
-      0 => 12, // Ticket
-      1 => 9,  // Plate
-      2 => 9,  // VR No
-      3 => 12, // Vehicle
-      4 => 7,  // Time In
-      5 => 7,  // Check Out
-      6 => 7,  // Duration
-      7 => 6,  // Slot
-      _ => 9,  // Status
-    };
+  0 => 12, // Ticket
+  1 => 9, // Plate
+  2 => 9, // VR No
+  3 => 12, // Vehicle
+  4 => 7, // Time In
+  5 => 7, // Check Out
+  6 => 7, // Duration
+  7 => 6, // Slot
+  _ => 9, // Status
+};
 
 class _FixedTable extends StatelessWidget {
   const _FixedTable({required this.rows, this.onRowTap});
@@ -660,12 +713,7 @@ class _FixedTable extends StatelessWidget {
         ...rows.map(
           (r) => TableRow(
             children: [
-              _cell(
-                _maybeTap(
-                  r,
-                  _TicketIdCell(row: r),
-                ),
-              ),
+              _cell(_maybeTap(r, _TicketIdCell(row: r))),
               _cell(_maybeTap(r, _PlateBadge(plate: r.plate))),
               _cell(
                 _maybeTap(
@@ -681,23 +729,38 @@ class _FixedTable extends StatelessWidget {
               _cell(
                 _maybeTap(
                   r,
-                  Text(r.vehicle, style: ReportsStyles.tableCellOf(context), maxLines: 2),
+                  Text(
+                    r.vehicle,
+                    style: ReportsStyles.tableCellOf(context),
+                    maxLines: 2,
+                  ),
                 ),
               ),
               _cell(
                 _maybeTap(
                   r,
-                  Text(r.timeInLabel, style: ReportsStyles.tableCellOf(context)),
+                  Text(
+                    r.timeInLabel,
+                    style: ReportsStyles.tableCellOf(context),
+                  ),
                 ),
               ),
               _cell(
                 _maybeTap(
                   r,
-                  Text(r.timeOutLabel, style: ReportsStyles.tableCellOf(context)),
+                  Text(
+                    r.timeOutLabel,
+                    style: ReportsStyles.tableCellOf(context),
+                  ),
                 ),
               ),
               _cell(_maybeTap(r, _DurationCell(row: r))),
-              _cell(_maybeTap(r, Text(r.slot, style: ReportsStyles.tableCellOf(context)))),
+              _cell(
+                _maybeTap(
+                  r,
+                  Text(r.slot, style: ReportsStyles.tableCellOf(context)),
+                ),
+              ),
               _cell(_maybeTap(r, _StatusPaymentCell(row: r))),
             ],
           ),
@@ -800,7 +863,9 @@ class _DurationCell extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: warn ? ReportsStyles.durationWarning() : ReportsStyles.durationNormal(),
+            style: warn
+                ? ReportsStyles.durationWarning()
+                : ReportsStyles.durationNormal(),
           ),
         ),
       ],

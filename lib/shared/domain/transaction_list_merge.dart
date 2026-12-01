@@ -50,7 +50,24 @@ abstract final class TransactionListMerge {
         }
       }
 
-      if (serverRow != null && localOverridesServer(row, serverRow)) {
+      bool alreadyKept() {
+        for (final key in suppressServerKeys) {
+          if (_normEq(key, row.ticketId) ||
+              _normEq(key, row.serverTransactionId)) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      if (serverRow != null) {
+        if (alreadyKept()) continue;
+        final serverCheckoutHidesStaleParked =
+            serverRow.status == ReportsTicketRowStatus.checkedOut &&
+                row.status != ReportsTicketRowStatus.checkedOut &&
+                !row.isVoided &&
+                !row.hasPendingVoid;
+        if (serverCheckoutHidesStaleParked) continue;
         extras.add(row);
         for (final key in [row.ticketId, row.serverTransactionId]) {
           final trimmed = key?.trim() ?? '';
@@ -59,8 +76,6 @@ abstract final class TransactionListMerge {
         continue;
       }
 
-      if (row.isSynced) continue;
-      if (serverRow != null) continue;
       extras.add(row);
     }
 

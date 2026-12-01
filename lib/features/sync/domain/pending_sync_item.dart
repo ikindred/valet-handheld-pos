@@ -13,9 +13,12 @@ class PendingSyncItem {
     required this.title,
     required this.subtitle,
     this.operation,
+    this.queueTableName,
+    this.recordId,
     this.retryCount = 0,
     this.createdAt,
     this.isOrphan = false,
+    this.reason,
   });
 
   final String id;
@@ -24,9 +27,13 @@ class PendingSyncItem {
   final String subtitle;
   /// Queue operation, e.g. `checkin`, `checkout/finalize` — used when title is hidden.
   final String? operation;
+  final String? queueTableName;
+  final String? recordId;
   final int retryCount;
   final DateTime? createdAt;
   final bool isOrphan;
+  /// Why this item is not synced (API error or live flush blocker).
+  final String? reason;
 
   /// Express cashier hides check-in / check-out labels; normal cashier keeps them.
   String? displayTitle({required bool isExpressCashier}) {
@@ -58,10 +65,14 @@ class PendingSyncItem {
     return '${DateFormat('MMM d').format(dt)} $timeStr';
   }
 
+  bool get isTicketRelated =>
+      isOrphan || queueTableName == 'tickets' || id.startsWith('orphan:');
+
   static PendingSyncItem fromQueueRow(
     SyncQueueData row, {
     Ticket? ticket,
     Shift? shift,
+    String? liveBlocker,
   }) {
     Map<String, dynamic>? payload;
     try {
@@ -78,22 +89,34 @@ class PendingSyncItem {
       shift: shift,
       recordId: row.recordId,
     );
+    final status = row.syncStatus == 'failed'
+        ? PendingSyncItemStatus.failed
+        : PendingSyncItemStatus.pending;
 
     return PendingSyncItem(
       id: row.id,
-      status: row.syncStatus == 'failed'
-          ? PendingSyncItemStatus.failed
-          : PendingSyncItemStatus.pending,
+      status: status,
       title: title,
       subtitle: subtitle,
       operation: row.operation,
+      queueTableName: row.queueTableName,
+      recordId: row.recordId,
       retryCount: row.retryCount,
       createdAt: _parseCreatedAt(row.createdAt),
       isOrphan: false,
+      reason: resolveDisplayReason(
+        status: status,
+        storedReason: row.lastError,
+        isOrphan: false,
+        liveBlocker: liveBlocker,
+      ),
     );
   }
 
-  static PendingSyncItem fromOrphanTicket(Ticket ticket) {
+  static PendingSyncItem fromOrphanTicket(
+    Ticket ticket, {
+    String? liveBlocker,
+  }) {
     final plate = ticket.plateNumber.trim();
     final vr = ticket.vrNo?.trim() ?? '';
     final parts = <String>[
@@ -107,11 +130,35 @@ class PendingSyncItem {
       status: PendingSyncItemStatus.pending,
       title: ticket.isExpressCashier ? 'Express ticket' : 'Ticket',
       subtitle: parts.isEmpty ? ticket.id : parts.join(' · '),
+      queueTableName: 'tickets',
+      recordId: ticket.id,
       createdAt: _parseCreatedAt(ticket.checkInAt.isNotEmpty
           ? ticket.checkInAt
           : ticket.createdAt),
       isOrphan: true,
+      reason: resolveDisplayReason(
+        status: PendingSyncItemStatus.pending,
+        storedReason: null,
+        isOrphan: true,
+        liveBlocker: liveBlocker,
+      ),
     );
+  }
+
+  /// Prefer stored API/client error; else live flush blocker; else defaults.
+  static String resolveDisplayReason({
+    required PendingSyncItemStatus status,
+    String? storedReason,
+    required bool isOrphan,
+    String? liveBlocker,
+  }) {
+    final stored = storedReason?.trim();
+    if (stored != null && stored.isNotEmpty) return stored;
+    if (status == PendingSyncItemStatus.failed) return 'Sync failed';
+    final blocker = liveBlocker?.trim();
+    if (blocker != null && blocker.isNotEmpty) return blocker;
+    if (isOrphan) return 'Not queued for sync';
+    return 'Waiting to sync';
   }
 
   static String _titleFor(String table, String operation) {
@@ -128,6 +175,8 @@ class PendingSyncItem {
           return 'Void ticket';
         case 'patch/plate':
           return 'Plate update';
+        case 'patch/amount':
+          return 'Amount adjust';
         case 'update':
           return 'Ticket update';
         default:

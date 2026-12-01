@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/formatting/plate_number.dart';
+import '../../core/time/philippine_time.dart';
 import '../../features/check_in/models/batch_check_in_response.dart';
 import '../../features/check_in/models/check_in_response.dart';
 import '../../features/check_out/models/check_out_response.dart';
@@ -36,6 +37,47 @@ class TransactionsApi {
   TransactionsApi(this._dio);
 
   final Dio _dio;
+
+  Future<void> updateCheckInTime({
+    required String token,
+    required String transactionId,
+    required DateTime timeIn,
+    String? reason,
+  }) async {
+    if (AppConfig.useStubApi) return;
+    final body = <String, dynamic>{
+      'time_in': PhilippineTime.wallTimeToApiIso(timeIn),
+      if (reason?.trim().isNotEmpty == true) 'reason': reason!.trim(),
+    };
+    try {
+      final res = await _dio.patch<dynamic>(
+        AppConfig.transactionCheckInTimeUrl(transactionId),
+        data: body,
+        options: Options(
+          headers: {'Authorization': 'Bearer $token'},
+          validateStatus: (_) => true,
+          contentType: 'application/json',
+        ),
+      );
+      if (res.statusCode == 400) {
+        final current = await getTransactionById(
+          token: token,
+          id: transactionId,
+        );
+        final currentRaw = current['time_in']?.toString() ?? '';
+        final currentInstant = DateTime.tryParse(currentRaw)?.toUtc();
+        final requestedInstant = PhilippineTime.wallComponentsToUtc(timeIn);
+        if (currentInstant != null &&
+            currentInstant.difference(requestedInstant).abs() <
+                const Duration(seconds: 1)) {
+          return;
+        }
+      }
+      _throwIfBadResponse(res, 'PATCH transaction/check-in-time');
+    } on DioException catch (e) {
+      throw _fromDio(e, 'PATCH transaction/check-in-time');
+    }
+  }
 
   /// GET [AppConfig.reportsToday] — Today tab shift summary + transaction rows.
   ///
@@ -102,10 +144,7 @@ class TransactionsApi {
     }
     return _fetchTransactionsList(
       token: token,
-      queryParameters: <String, dynamic>{
-        'limit': limit,
-        'page': page,
-      },
+      queryParameters: <String, dynamic>{'limit': limit, 'page': page},
     );
   }
 
@@ -185,10 +224,20 @@ class TransactionsApi {
         ),
       );
       _throwIfBadResponse(res, 'GET reports/transactions');
-      return ReportsTransactionsPage.fromJson(res.data);
+      return ReportsTransactionsPage.fromJson(
+        res.data,
+        clockDateAnchor: _singleDayAnchor(dateFrom, dateTo),
+      );
     } on DioException catch (e) {
       throw _fromDio(e, 'GET reports/transactions');
     }
+  }
+
+  static DateTime? _singleDayAnchor(String? dateFrom, String? dateTo) {
+    final from = dateFrom?.trim() ?? '';
+    final to = dateTo?.trim() ?? '';
+    if (from.isEmpty || from != to) return null;
+    return DateTime.tryParse(from);
   }
 
   /// Fetches every page of `GET /reports/transactions`.
@@ -406,10 +455,7 @@ class TransactionsApi {
     if (AppConfig.useStubApi) {
       final locals = localTicketNumbers.length == checkOuts.length
           ? localTicketNumbers
-          : [
-              for (var i = 0; i < checkOuts.length; i++)
-                'TKT-STUB-CO-$i',
-            ];
+          : [for (var i = 0; i < checkOuts.length; i++) 'TKT-STUB-CO-$i'];
       return BatchCheckInResponse.stubForCheckOuts(
         checkOuts: checkOuts,
         localTicketNumbers: locals,
@@ -446,13 +492,12 @@ class TransactionsApi {
         );
       }
       if (_hasBatchSyncResults(e.response?.data)) {
-        return BatchCheckInResponse.fromJson(
-          _asJsonMap(e.response!.data),
-        );
+        return BatchCheckInResponse.fromJson(_asJsonMap(e.response!.data));
       }
       if (code == 400) {
         throw CheckoutApiException(
-          messageFromResponseData(e.response?.data) ?? 'Invalid checkout batch data.',
+          messageFromResponseData(e.response?.data) ??
+              'Invalid checkout batch data.',
         );
       }
       throw CheckoutApiException(
@@ -500,13 +545,12 @@ class TransactionsApi {
         );
       }
       if (_hasBatchSyncResults(e.response?.data)) {
-        return BatchCheckInResponse.fromJson(
-          _asJsonMap(e.response!.data),
-        );
+        return BatchCheckInResponse.fromJson(_asJsonMap(e.response!.data));
       }
       if (code == 400) {
         throw TransactionsApiException(
-          messageFromResponseData(e.response?.data) ?? 'Invalid void batch data.',
+          messageFromResponseData(e.response?.data) ??
+              'Invalid void batch data.',
           statusCode: code,
         );
       }
@@ -521,9 +565,7 @@ class TransactionsApi {
 
   BatchCheckInResponse _parseBatchVoidResponse(dynamic data, int code) {
     if (code == 401) {
-      throw LoginApiFailure(
-        messageFromResponseData(data) ?? 'Unauthorized.',
-      );
+      throw LoginApiFailure(messageFromResponseData(data) ?? 'Unauthorized.');
     }
     if (_hasBatchSyncResults(data)) {
       return BatchCheckInResponse.fromJson(_asJsonMap(data));
@@ -584,9 +626,7 @@ class TransactionsApi {
         );
       }
       if (_hasBatchSyncResults(e.response?.data)) {
-        return BatchCheckInResponse.fromJson(
-          _asJsonMap(e.response!.data),
-        );
+        return BatchCheckInResponse.fromJson(_asJsonMap(e.response!.data));
       }
       if (code == 400) {
         throw CheckInValidationException(
@@ -610,9 +650,7 @@ class TransactionsApi {
     bool checkout = false,
   }) {
     if (code == 401) {
-      throw LoginApiFailure(
-        messageFromResponseData(data) ?? 'Unauthorized.',
-      );
+      throw LoginApiFailure(messageFromResponseData(data) ?? 'Unauthorized.');
     }
     if (_hasBatchSyncResults(data)) {
       return BatchCheckInResponse.fromJson(_asJsonMap(data));
@@ -649,7 +687,7 @@ class TransactionsApi {
     required String slotId,
     required String contactNumber,
     required String valetType,
-    required File signatureFile,
+    required File? signatureFile,
     required Map<String, dynamic> vehicle,
     required List<String> belongings,
     required List<Map<String, dynamic>> damages,
@@ -678,21 +716,24 @@ class TransactionsApi {
     vehicleClean.remove('vr_no');
     vehicleClean.remove('vrNo');
     if (vehicleClean['plate_number'] != null) {
-      vehicleClean['plate_number'] =
-          normalizePlateNumber(vehicleClean['plate_number'].toString())
-              .toUpperCase();
+      vehicleClean['plate_number'] = normalizePlateNumber(
+        vehicleClean['plate_number'].toString(),
+      ).toUpperCase();
     }
 
     final fields = <MapEntry<String, String>>[
       MapEntry('ticket_number', ticketNumber.trim()),
       MapEntry('slot_id', slotId.trim()),
-      MapEntry('contact_number', contactNumber),
       MapEntry('valet_type', valetType),
       MapEntry('vehicle', jsonEncode(vehicleClean)),
       MapEntry('belongings', jsonEncode(belongings)),
       MapEntry('damages', jsonEncode(damages)),
       MapEntry('vr_no', vr),
     ];
+    final contact = contactNumber.trim();
+    if (contact.isNotEmpty) {
+      fields.add(MapEntry('contact_number', contact));
+    }
 
     final name = customerName?.trim();
     if (name != null && name.isNotEmpty) {
@@ -718,14 +759,15 @@ class TransactionsApi {
       }
     }
 
-    final form = FormData.fromMap({
-      for (final e in fields) e.key: e.value,
-      'signature': await MultipartFile.fromFile(
+    final formMap = <String, dynamic>{for (final e in fields) e.key: e.value};
+    if (signatureFile != null) {
+      formMap['signature'] = await MultipartFile.fromFile(
         signatureFile.path,
         filename: 'signature.png',
         contentType: DioMediaType.parse('image/png'),
-      ),
-    });
+      );
+    }
+    final form = FormData.fromMap(formMap);
 
     try {
       final res = await _dio.post<dynamic>(
@@ -807,6 +849,7 @@ class TransactionsApi {
     required String vrNo,
     String? driverIn,
     String? driverOut,
+    String? parkingType,
   }) async {
     if (AppConfig.useStubApi) {
       return CheckInResponse(
@@ -816,15 +859,11 @@ class TransactionsApi {
       );
     }
 
-    final plate =
-        normalizePlateNumber(plateNumber).toUpperCase();
+    final plate = normalizePlateNumber(plateNumber).toUpperCase();
     final fields = <MapEntry<String, String>>[
       MapEntry('ticket_number', ticketNumber.trim()),
       MapEntry('vehicle[plate_number]', plate),
-      MapEntry(
-        'vehicle',
-        jsonEncode(<String, dynamic>{'plate_number': plate}),
-      ),
+      MapEntry('vehicle', jsonEncode(<String, dynamic>{'plate_number': plate})),
       MapEntry('amount', amount.toStringAsFixed(2)),
       const MapEntry('express_cashier', 'true'),
       MapEntry('vr_no', vrNo.trim()),
@@ -836,6 +875,10 @@ class TransactionsApi {
     final driverOutName = driverOut?.trim();
     if (driverOutName != null && driverOutName.isNotEmpty) {
       fields.add(MapEntry('driver_out', driverOutName));
+    }
+    final parking = parkingType?.trim();
+    if (parking != null && parking.isNotEmpty) {
+      fields.add(MapEntry('parking_type', parking));
     }
 
     final form = FormData.fromMap({for (final e in fields) e.key: e.value});
@@ -946,6 +989,69 @@ class TransactionsApi {
     } on DioException catch (e) {
       throw _fromDio(e, 'PATCH transaction $tid');
     }
+  }
+
+  /// PATCH [AppConfig.transactionAmountAdjustUrl] — adjust completed ticket amount.
+  ///
+  /// Returns the updated transaction map (includes `amount` / `amount_adjustments`).
+  Future<Map<String, dynamic>> adjustTransactionAmount({
+    required String token,
+    required String ticketId,
+    required double amount,
+    String? reason,
+  }) async {
+    final tid = ticketId.trim();
+    if (tid.isEmpty) throw TransactionsApiException('Ticket id is empty.');
+    if (amount < 0) {
+      throw TransactionsApiException('Amount must be 0 or greater.');
+    }
+
+    if (AppConfig.useStubApi) {
+      return <String, dynamic>{
+        'id': tid,
+        'ticket_number': tid,
+        'amount': amount,
+        'amount_adjustments': const <Map<String, dynamic>>[],
+      };
+    }
+
+    final body = <String, dynamic>{'amount': amount};
+    final reasonText = reason?.trim();
+    if (reasonText != null && reasonText.isNotEmpty) {
+      body['reason'] = reasonText.length > 500
+          ? reasonText.substring(0, 500)
+          : reasonText;
+    }
+
+    try {
+      final res = await _dio.patch<dynamic>(
+        AppConfig.transactionAmountAdjustUrl(tid),
+        data: body,
+        options: Options(
+          headers: {'Authorization': 'Bearer $token'},
+          validateStatus: (_) => true,
+        ),
+      );
+      _throwAmountAdjustIfBad(res, tid);
+      return _checkInBodyMap(res.data);
+    } on DioException catch (e) {
+      throw _fromDio(e, 'PATCH transaction amount $tid');
+    }
+  }
+
+  static void _throwAmountAdjustIfBad(Response<dynamic> res, String tid) {
+    final code = res.statusCode ?? 0;
+    if (code >= 200 && code < 300) return;
+    final raw = _messageFromBody(res.data);
+    final fallback = switch (code) {
+      400 => 'Invalid amount adjustment.',
+      403 => 'You cannot adjust this transaction.',
+      404 => 'Transaction not found on server.',
+      409 =>
+        'This transaction cannot be adjusted (closed cash or wrong status).',
+      _ => res.statusMessage ?? 'HTTP $code',
+    };
+    throw TransactionsApiException(raw ?? fallback, statusCode: code);
   }
 
   static Map<String, dynamic> _checkInBodyMap(dynamic data) {

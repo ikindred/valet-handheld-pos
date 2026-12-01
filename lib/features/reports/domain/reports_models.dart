@@ -42,7 +42,7 @@ class ReportsTicketRow extends Equatable {
   final String vehicle;
   final DateTime timeIn;
 
-  /// When set (API `time_in`), shown instead of formatting [timeIn].
+  /// Raw API `time_in` (ISO or `HH:mm`); used for cache, not table labels.
   final String? timeInDisplay;
 
   final DateTime? timeOut;
@@ -87,10 +87,7 @@ class ReportsTicketRow extends Equatable {
     return ticketId.trim();
   }
 
-  String get timeInLabel =>
-      timeInDisplay?.trim().isNotEmpty == true
-          ? timeInDisplay!.trim()
-          : ReportsFormat.timeInLabel(timeIn);
+  String get timeInLabel => ReportsFormat.timeInLabel(timeIn);
 
   String get timeOutLabel =>
       timeOut != null ? ReportsFormat.timeInLabel(timeOut!) : '—';

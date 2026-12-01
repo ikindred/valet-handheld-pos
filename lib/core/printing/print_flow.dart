@@ -73,7 +73,7 @@ Future<bool> _ensurePrinterReady(BuildContext context) async {
   return false;
 }
 
-/// Prints all three receipt parts in order (Step 5 review preview — unchanged UX).
+/// Prints both check-in receipt parts in order (attendant+key-tag, then customer).
 Future<bool> printCheckInFromContext(
   BuildContext context, {
   required CheckInReceiptData data,
@@ -82,7 +82,7 @@ Future<bool> printCheckInFromContext(
     context,
     printJob: () async {
       final service = context.read<ValetPrintService>();
-      for (var part = 1; part <= 3; part++) {
+      for (var part = 1; part <= 2; part++) {
         await service.printCheckIn(data, part: part);
       }
     },

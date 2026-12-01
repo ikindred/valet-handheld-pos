@@ -14,10 +14,18 @@ class CheckInResponse {
   final Map<String, dynamic> rawJson;
 
   factory CheckInResponse.fromJson(Map<String, dynamic> json) {
+    final id =
+        json['id'] ??
+        json['transaction_id'] ??
+        json['transactionId'] ??
+        json['server_transaction_id'] ??
+        json['serverTransactionId'];
     return CheckInResponse(
-      id: json['id']?.toString() ?? '',
+      id: id?.toString().trim() ?? '',
       ticketNumber:
-          json['ticket_number']?.toString() ?? json['ticketNumber']?.toString() ?? '',
+          json['ticket_number']?.toString() ??
+          json['ticketNumber']?.toString() ??
+          '',
       qrCode: json['qr_code']?.toString() ?? json['qrCode']?.toString() ?? '',
       rawJson: Map<String, dynamic>.from(json),
     );

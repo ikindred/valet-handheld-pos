@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'package:bloc/bloc.dart';
 import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
-import 'package:flutter/material.dart' show BuildContext, ScaffoldMessenger, SnackBar, Text;
+import 'package:flutter/material.dart'
+    show BuildContext, ScaffoldMessenger, SnackBar, Text;
 
 import '../../../core/ui/app_alert_dialog.dart';
 import 'package:go_router/go_router.dart';
@@ -16,6 +17,7 @@ import '../../../core/formatting/plate_number.dart';
 import '../../../core/printing/check_in_receipt_data.dart';
 import '../../../core/printing/print_flow.dart';
 import '../../../core/time/unix_timestamp.dart';
+import '../../../core/time/philippine_time.dart';
 import '../../../data/remote/api_error_message.dart';
 import '../../../data/remote/check_in_exceptions.dart';
 import '../../../data/remote/transactions_api.dart';
@@ -165,8 +167,7 @@ class CheckInState extends Equatable {
       vehicleDamageEntries: vehicleDamageEntries ?? this.vehicleDamageEntries,
       hasCustomerSignature: hasCustomerSignature ?? this.hasCustomerSignature,
       signaturePng: signaturePng ?? this.signaturePng,
-      signatureCapturedAt:
-          signatureCapturedAt ?? this.signatureCapturedAt,
+      signatureCapturedAt: signatureCapturedAt ?? this.signatureCapturedAt,
       receiptParts: receiptParts ?? this.receiptParts,
       serverTicketId: serverTicketId ?? this.serverTicketId,
       qrCode: qrCode ?? this.qrCode,
@@ -214,15 +215,17 @@ class CheckInCubit extends Cubit<CheckInState> {
     AuthRepository? authRepository,
     ShiftService? shiftService,
     TransactionsApi? transactionsApi,
-  })  : _ticketService = ticketService,
-        _authRepository = authRepository,
-        _shiftService = shiftService,
-        _transactionsApi = transactionsApi,
-        super(
-          CheckInDemoDefaults.enabled
-              ? CheckInDemoDefaults.initial()
-              : const CheckInState(),
-        );
+    bool? useDemoDefaults,
+  }) : _ticketService = ticketService,
+       _authRepository = authRepository,
+       _shiftService = shiftService,
+       _transactionsApi = transactionsApi,
+       _useDemoDefaults = useDemoDefaults ?? CheckInDemoDefaults.enabled,
+       super(
+         (useDemoDefaults ?? CheckInDemoDefaults.enabled)
+             ? CheckInDemoDefaults.initial()
+             : const CheckInState(),
+       );
 
   static const _uuid = Uuid();
 
@@ -230,6 +233,7 @@ class CheckInCubit extends Cubit<CheckInState> {
   final AuthRepository? _authRepository;
   final ShiftService? _shiftService;
   final TransactionsApi? _transactionsApi;
+  final bool _useDemoDefaults;
 
   bool _draftReservationInFlight = false;
   Completer<void>? _draftReservationCompleter;
@@ -314,9 +318,8 @@ class CheckInCubit extends Cubit<CheckInState> {
 
   /// Reserves a draft `tickets` row (see [TicketService.createDraftTicket]).
   /// Returns true when [CheckInState.ticketNumber] is set.
+  /// Re-creates the Drift row if the id is still in memory but was purged.
   Future<bool> ensureDraftTicketReserved() async {
-    if (state.ticketNumber.trim().isNotEmpty) return true;
-
     if (_draftReservationInFlight) {
       await (_draftReservationCompleter?.future ?? Future<void>.value());
       return state.ticketNumber.trim().isNotEmpty;
@@ -330,14 +333,24 @@ class CheckInCubit extends Cubit<CheckInState> {
       final auth = _authRepository;
       final shiftSvc = _shiftService;
       if (ts == null || auth == null || shiftSvc == null) return false;
-      if (state.ticketNumber.trim().isNotEmpty) return true;
+
       final session = await auth.getActiveSession();
       if (session == null) return false;
       final userId = await shiftSvc.shiftUserIdForLocalAccount(session.userId);
       final shift = await shiftSvc.getActiveShift(userId);
       if (shift == null) return false;
       final site = await auth.branchAndAreaFromDb();
+      final existingId = state.ticketNumber.trim();
       try {
+        if (existingId.isNotEmpty) {
+          await ts.ensureDraftTicketRow(
+            ticketId: existingId,
+            shiftId: shift.id,
+            userId: userId,
+            branchId: site.branch,
+          );
+          return true;
+        }
         final id = await ts.createDraftTicket(
           shiftId: shift.id,
           userId: userId,
@@ -361,7 +374,7 @@ class CheckInCubit extends Cubit<CheckInState> {
     return ensureDraftTicketReserved();
   }
 
-  /// Confirms check-in: signature file, local Drift, then multipart API (or queue offline).
+  /// Confirms check-in: optional signature file, local Drift, then multipart API (or queue offline).
   Future<void> confirmCheckIn(BuildContext context) async {
     final ts = _ticketService;
     final auth = _authRepository;
@@ -370,17 +383,9 @@ class CheckInCubit extends Cubit<CheckInState> {
     if (ts == null || auth == null || shiftSvc == null || api == null) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Check-in services are not configured.')),
-        );
-      }
-      return;
-    }
-
-    final sig = state.signaturePng;
-    if (sig == null || sig.isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Customer signature is required.')),
+          const SnackBar(
+            content: Text('Check-in services are not configured.'),
+          ),
         );
       }
       return;
@@ -389,8 +394,20 @@ class CheckInCubit extends Cubit<CheckInState> {
     final ticketId = state.ticketNumber.trim();
     if (ticketId.isEmpty) {
       if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('No ticket number yet.')));
+      }
+      return;
+    }
+
+    final draftOk = await ensureDraftTicketReserved();
+    if (!draftOk) {
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No ticket number yet.')),
+          const SnackBar(
+            content: Text('Could not restore the ticket draft. Try again.'),
+          ),
         );
       }
       return;
@@ -399,8 +416,20 @@ class CheckInCubit extends Cubit<CheckInState> {
     final step2Error = CheckInValidation.validateStep2FromState(state);
     if (step2Error != null) {
       if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(step2Error)));
+      }
+      return;
+    }
+
+    final checkInAt = state.dateTimeIn ?? PhilippineTime.now();
+    if (PhilippineTime.isFutureWallTime(checkInAt)) {
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(step2Error)),
+          const SnackBar(
+            content: Text('Check-in time cannot be in the future.'),
+          ),
         );
       }
       return;
@@ -410,7 +439,7 @@ class CheckInCubit extends Cubit<CheckInState> {
 
     emit(state.copyWith(isSubmitting: true));
 
-    late final File sigFile;
+    File? sigFile;
     try {
       final session = await auth.getActiveSession();
       if (session == null) {
@@ -436,14 +465,17 @@ class CheckInCubit extends Cubit<CheckInState> {
       }
 
       final site = await auth.branchAndAreaFromDb();
-      sigFile = await ts.saveSignatureToFile(sig, ticketId);
+      final sig = state.signaturePng;
+      if (sig != null && sig.isNotEmpty) {
+        sigFile = await ts.saveSignatureToFile(sig, ticketId);
+      }
       final vehicle = _buildVehicleMap();
       final belongings = _belongingsList();
       final damages = _damageMaps();
 
       await ts.persistCheckInLocally(
         ticketId: ticketId,
-        signaturePath: sigFile.path,
+        signaturePath: sigFile?.path ?? '',
         shiftId: shift.id,
         userId: userId,
         branchId: site.branch,
@@ -455,6 +487,7 @@ class CheckInCubit extends Cubit<CheckInState> {
         damageMarkersJson: data.damageMarkersJson,
         personalBelongingsJson: data.personalBelongingsJson,
         vrNo: state.vehicleVrNo,
+        checkInAt: checkInAt,
         driverIn: data.driverIn,
         customerName: state.customerFullName.trim(),
         valetType: _valetTypeApi(state.valetServiceType),
@@ -498,13 +531,44 @@ class CheckInCubit extends Cubit<CheckInState> {
         vrNo: vrNo,
       );
 
-      await ts.updateServerTicketId(ticketId, response.id);
+      var serverTicketId = response.id.trim();
+      if (serverTicketId.isEmpty) {
+        serverTicketId =
+            await _tryReconcileLiveCheckIn(
+              ts: ts,
+              auth: auth,
+              ticketId: ticketId,
+            ) ??
+            '';
+      }
+      if (serverTicketId.isEmpty) {
+        throw CheckInApiException(
+          'Check-in was accepted, but the server did not return a transaction '
+          'ID for $ticketId.',
+        );
+      }
+
+      await ts.updateServerTicketId(ticketId, serverTicketId);
+      final selectedTimeIn = checkInAt;
+      try {
+        await api.updateCheckInTime(
+          token: token,
+          transactionId: serverTicketId,
+          timeIn: selectedTimeIn,
+        );
+      } catch (_) {
+        await ts.enqueueCheckInTimePatch(
+          localTicketId: ticketId,
+          serverTicketId: serverTicketId,
+          timeIn: selectedTimeIn,
+        );
+      }
       await ts.persistVrNo(ticketId, vrNo);
 
       emit(
         state.copyWith(
           isSubmitting: false,
-          serverTicketId: response.id,
+          serverTicketId: serverTicketId,
           qrCode: ticketId,
         ),
       );
@@ -515,22 +579,17 @@ class CheckInCubit extends Cubit<CheckInState> {
         await _enqueueCheckIn(
           ts: ts,
           ticketId: ticketId,
-          signaturePath: sigFile.path,
+          signaturePath: sigFile?.path ?? '',
         );
-        emit(
-          state.copyWith(
-            isSubmitting: false,
-            qrCode: ticketId,
-          ),
-        );
+        emit(state.copyWith(isSubmitting: false, qrCode: ticketId));
         if (context.mounted) context.go('/check-in/print');
         return;
       }
       emit(state.copyWith(isSubmitting: false));
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     } on VrNumberConflictOnServerException catch (_) {
       final linked = await _tryReconcileLiveCheckIn(
@@ -588,31 +647,29 @@ class CheckInCubit extends Cubit<CheckInState> {
       emit(state.copyWith(isSubmitting: false));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('This VR number is already in use.'),
-          ),
+          const SnackBar(content: Text('This VR number is already in use.')),
         );
       }
     } on CheckInValidationException catch (e) {
       emit(state.copyWith(isSubmitting: false));
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
       }
     } on LoginApiFailure catch (e) {
       emit(state.copyWith(isSubmitting: false));
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
       }
     } catch (e) {
       emit(state.copyWith(isSubmitting: false));
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -635,6 +692,7 @@ class CheckInCubit extends Cubit<CheckInState> {
       driverIn: _optionalTrim(state.assignedValetDriver),
       notes: _optionalTrim(state.specialInstructions),
       vrNo: state.vehicleVrNo.trim(),
+      timeIn: state.dateTimeIn ?? PhilippineTime.now(),
     );
     await ts.enqueueCheckInSync(localTicketId: ticketId, payload: payload);
   }
@@ -652,7 +710,8 @@ class CheckInCubit extends Cubit<CheckInState> {
       token: token,
     );
     if (!linked) return null;
-    return (await ts.ticketById(ticketId))?.serverTicketId?.trim();
+    final serverId = (await ts.ticketById(ticketId))?.serverTicketId?.trim();
+    return serverId == null || serverId.isEmpty ? null : serverId;
   }
 
   static bool _isOfflineDio(DioException e) {
@@ -665,10 +724,11 @@ class CheckInCubit extends Cubit<CheckInState> {
 
   /// Vehicle JSON for check-in API (`vr_no` is a separate top-level field).
   Map<String, dynamic> _buildVehicleMap() {
+    final color = state.vehicleColor.trim();
     return <String, dynamic>{
       'plate_number': normalizePlateNumber(state.plateNumber),
       'brand': state.vehicleBrand.trim(),
-      'color': state.vehicleColor.trim(),
+      if (color.isNotEmpty) 'color': color,
       'type': _vehicleTypeApi(state.vehicleBodyType),
     };
   }
@@ -691,14 +751,14 @@ class CheckInCubit extends Cubit<CheckInState> {
   }
 
   List<Map<String, dynamic>> _damageMaps() => [
-        for (final e in state.vehicleDamageEntries)
-          <String, dynamic>{
-            'zone': e.zoneLabel ?? '',
-            'type': e.type.name,
-            'x': e.normalizedX,
-            'y': e.normalizedY,
-          },
-      ];
+    for (final e in state.vehicleDamageEntries)
+      <String, dynamic>{
+        'zone': e.zoneLabel ?? '',
+        'type': e.type.name,
+        'x': e.normalizedX,
+        'y': e.normalizedY,
+      },
+  ];
 
   static String? _optionalTrim(String? raw) {
     if (raw == null) return null;
@@ -707,18 +767,18 @@ class CheckInCubit extends Cubit<CheckInState> {
   }
 
   static String _valetTypeApi(ValetServiceType t) => switch (t) {
-        ValetServiceType.standardValet => 'standard_valet',
-        ValetServiceType.selfPark => 'self_park',
-      };
+    ValetServiceType.standardValet => 'standard_valet',
+    ValetServiceType.selfPark => 'self_park',
+  };
 
   static String _vehicleTypeApi(VehicleBodyType t) => switch (t) {
-        VehicleBodyType.sedan => 'sedan',
-        VehicleBodyType.suv => 'suv',
-        VehicleBodyType.van => 'van',
-        VehicleBodyType.luxury => 'luxury',
-        VehicleBodyType.evPhev => 'ev_phev',
-        VehicleBodyType.motorcycle => 'motorcycle',
-      };
+    VehicleBodyType.sedan => 'sedan',
+    VehicleBodyType.suv => 'suv',
+    VehicleBodyType.van => 'van',
+    VehicleBodyType.luxury => 'luxury',
+    VehicleBodyType.evPhev => 'ev_phev',
+    VehicleBodyType.motorcycle => 'motorcycle',
+  };
 
   CheckInFormData _buildFormData() {
     final belongings = List<String>.from(state.selectedBelongings);
@@ -758,7 +818,7 @@ class CheckInCubit extends Cubit<CheckInState> {
       await ts.deleteDraftTicket(id);
     }
     emit(
-      applyDemoPrefill && CheckInDemoDefaults.enabled
+      applyDemoPrefill && _useDemoDefaults
           ? CheckInDemoDefaults.initial()
           : const CheckInState(receiptParts: initialReceiptParts),
     );
@@ -809,8 +869,9 @@ class CheckInCubit extends Cubit<CheckInState> {
   }) {
     emit(
       state.copyWith(
-        plateNumber:
-            plateNumber != null ? normalizePlateNumber(plateNumber) : null,
+        plateNumber: plateNumber != null
+            ? normalizePlateNumber(plateNumber)
+            : null,
         vehicleBrand: vehicleBrand,
         vehicleColor: vehicleColor,
         vehicleVrNo: vehicleVrNo,

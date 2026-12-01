@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../../../../core/connectivity/internet_reachability.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -9,13 +9,14 @@ import '../../../../data/services/ticket_service.dart' show driverOutNameFromCol
 import '../../../dashboard/presentation/widgets/dashboard_widgets.dart';
 import '../../state/express_cashier_state.dart';
 
-/// Detail + void dialog for an express cashier transaction row.
+/// Detail + void / amount-adjust dialog for an express cashier transaction row.
 Future<void> showExpressTransactionDetailDialog({
   required BuildContext context,
   required ExpressCashierTransaction transaction,
   required String Function(String) formatPlateDisplay,
   required String Function(double) formatAmount,
   required Future<void> Function(String? reason) onVoid,
+  Future<void> Function(double amount, String? reason)? onAdjustAmount,
 }) {
   return showDialog<void>(
     context: context,
@@ -24,6 +25,7 @@ Future<void> showExpressTransactionDetailDialog({
       formatPlateDisplay: formatPlateDisplay,
       formatAmount: formatAmount,
       onVoid: onVoid,
+      onAdjustAmount: onAdjustAmount,
     ),
   );
 }
@@ -34,12 +36,14 @@ class _ExpressTransactionDetailDialog extends StatefulWidget {
     required this.formatPlateDisplay,
     required this.formatAmount,
     required this.onVoid,
+    this.onAdjustAmount,
   });
 
   final ExpressCashierTransaction transaction;
   final String Function(String) formatPlateDisplay;
   final String Function(double) formatAmount;
   final Future<void> Function(String? reason) onVoid;
+  final Future<void> Function(double amount, String? reason)? onAdjustAmount;
 
   @override
   State<_ExpressTransactionDetailDialog> createState() =>
@@ -49,6 +53,7 @@ class _ExpressTransactionDetailDialog extends StatefulWidget {
 class _ExpressTransactionDetailDialogState
     extends State<_ExpressTransactionDetailDialog> {
   bool _voidLoading = false;
+  bool _adjustLoading = false;
   bool? _isOnline;
 
   static final _dateFmt = DateFormat('MMM dd, yyyy · hh:mm a');
@@ -75,6 +80,11 @@ class _ExpressTransactionDetailDialogState
     return tx.canVoid;
   }
 
+  bool get _canAdjustAmount {
+    final tx = widget.transaction;
+    return widget.onAdjustAmount != null && tx.canAdjustAmount;
+  }
+
   String get _voidActionLabel {
     final tx = widget.transaction;
     if (!tx.hasServerId) return 'Void transaction';
@@ -82,8 +92,13 @@ class _ExpressTransactionDetailDialogState
     return 'Void transaction';
   }
 
+  String get _adjustActionLabel {
+    if (_isOnline == false) return 'Edit transaction (offline)';
+    return 'Edit transaction';
+  }
+
   Future<void> _confirmVoid() async {
-    if (_voidLoading || !_canVoid) return;
+    if (_voidLoading || _adjustLoading || !_canVoid) return;
 
     final tx = widget.transaction;
     final reason = await showDialog<String>(
@@ -102,6 +117,30 @@ class _ExpressTransactionDetailDialogState
       Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _voidLoading = false);
+    }
+  }
+
+  Future<void> _openAdjustAmount() async {
+    if (_voidLoading || _adjustLoading || !_canAdjustAmount) return;
+    final onAdjust = widget.onAdjustAmount;
+    if (onAdjust == null) return;
+
+    final result = await showDialog<_AmountAdjustResult>(
+      context: context,
+      builder: (ctx) => _ExpressAmountAdjustDialog(
+        currentAmount: widget.transaction.amount,
+        formatAmount: widget.formatAmount,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _adjustLoading = true);
+    try {
+      await onAdjust(result.amount, result.reason);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _adjustLoading = false);
     }
   }
 
@@ -149,7 +188,7 @@ class _ExpressTransactionDetailDialogState
               ),
               _DetailRow(
                 label: 'VR No.',
-                value: tx.vrNo?.trim().isNotEmpty == true ? tx.vrNo!.trim() : '—',
+                value: tx.displayVrLabel,
               ),
               _DetailRow(
                 label: 'Amount',
@@ -199,10 +238,59 @@ class _ExpressTransactionDetailDialogState
                   ),
                 ),
               ],
-              if (tx.canVoid) ...[
+              if (tx.canAdjustAmount &&
+                  widget.onAdjustAmount != null &&
+                  _isOnline == false) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Offline amount edits apply on this device now and sync to the server when you reconnect.',
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    color: tc.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+              if (tx.canAdjustAmount && widget.onAdjustAmount != null) ...[
                 const SizedBox(height: 20),
+                OutlinedButton.icon(
+                  onPressed:
+                      _canAdjustAmount && !_adjustLoading && !_voidLoading
+                          ? _openAdjustAmount
+                          : null,
+                  icon: _adjustLoading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(LucideIcons.pencil, size: 18),
+                  label: Text(
+                    _adjustLoading ? 'Updating…' : _adjustActionLabel,
+                    style: GoogleFonts.poppins(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: DashboardStyles.orange,
+                    side: BorderSide(
+                      color: DashboardStyles.orange.withValues(alpha: 0.7),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+              ],
+              if (tx.canVoid) ...[
+                const SizedBox(height: 12),
                 FilledButton.icon(
-                  onPressed: _canVoid && !_voidLoading ? _confirmVoid : null,
+                  onPressed:
+                      _canVoid && !_voidLoading && !_adjustLoading
+                          ? _confirmVoid
+                          : null,
                   icon: _voidLoading
                       ? const SizedBox(
                           width: 16,
@@ -389,6 +477,203 @@ class _ExpressVoidConfirmDialogState extends State<_ExpressVoidConfirmDialog> {
                         foregroundColor: Colors.white,
                       ),
                       child: Text('Void'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AmountAdjustResult {
+  const _AmountAdjustResult({required this.amount, this.reason});
+
+  final double amount;
+  final String? reason;
+}
+
+class _ExpressAmountAdjustDialog extends StatefulWidget {
+  const _ExpressAmountAdjustDialog({
+    required this.currentAmount,
+    required this.formatAmount,
+  });
+
+  final double currentAmount;
+  final String Function(double) formatAmount;
+
+  @override
+  State<_ExpressAmountAdjustDialog> createState() =>
+      _ExpressAmountAdjustDialogState();
+}
+
+class _ExpressAmountAdjustDialogState extends State<_ExpressAmountAdjustDialog> {
+  late final TextEditingController _amountCtrl;
+  final _reasonCtrl = TextEditingController();
+  String? _error;
+
+  static const _presets = <double>[100, 120, 150];
+
+  @override
+  void initState() {
+    super.initState();
+    _amountCtrl = TextEditingController(
+      text: widget.currentAmount.toStringAsFixed(2),
+    );
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  void _applyPreset(double amount) {
+    setState(() {
+      _amountCtrl.text = amount.toStringAsFixed(2);
+      _error = null;
+    });
+  }
+
+  void _submit() {
+    final parsed =
+        double.tryParse(_amountCtrl.text.replaceAll(',', '').trim());
+    if (parsed == null || parsed < 0) {
+      setState(() => _error = 'Enter a valid amount.');
+      return;
+    }
+    if ((parsed - widget.currentAmount).abs() < 0.001) {
+      setState(() => _error = 'Enter a different amount than the current one.');
+      return;
+    }
+    final reason = _reasonCtrl.text.trim();
+    Navigator.of(context).pop(
+      _AmountAdjustResult(
+        amount: parsed,
+        reason: reason.isEmpty ? null : reason,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Edit transaction amount',
+                style: GoogleFonts.poppins(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Current: ${widget.formatAmount(widget.currentAmount)}',
+                style: GoogleFonts.poppins(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w400,
+                  color: AppColors.textSecondary,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _amountCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: 'New amount',
+                  prefixText: '₱ ',
+                  errorText: _error,
+                ),
+                style: GoogleFonts.poppins(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in _presets)
+                    OutlinedButton(
+                      onPressed: () => _applyPreset(preset),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: DashboardStyles.orange,
+                        side: BorderSide(
+                          color: DashboardStyles.orange.withValues(alpha: 0.55),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text(
+                        '₱ ${preset.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontFamily: 'Noto Sans',
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _reasonCtrl,
+                decoration: InputDecoration(
+                  hintText: 'Reason (optional)',
+                  hintStyle: GoogleFonts.poppins(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  color: AppColors.textPrimary,
+                ),
+                maxLines: 2,
+                maxLength: 500,
+                textInputAction: TextInputAction.done,
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _submit,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFE8831A),
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('Save'),
                     ),
                   ),
                 ],

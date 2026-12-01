@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -226,9 +228,13 @@ class _CloseCashScreenState extends State<CloseCashScreen> {
             context.read<AuthBloc>().add(
                   const AuthCashSessionUpdated(CashSessionStatus.closed),
                 );
-            await printCloseCashFromContext(
-              context,
-              data: state.receipt,
+            // Do not block the bloc listener — print sheet can be cancelled
+            // while the success UI is already shown.
+            unawaited(
+              printCloseCashFromContext(
+                context,
+                data: state.receipt,
+              ),
             );
           }
           if (state is CloseCashError) {

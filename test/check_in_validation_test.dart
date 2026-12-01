@@ -18,23 +18,23 @@ CheckInState _filledThroughStep2() => const CheckInState(
 
 void main() {
   group('CheckInValidation.validateStep1', () {
-    test('requires customer full name', () {
+    test('allows empty customer full name', () {
       expect(
         CheckInValidation.validateStep1(
           customerFullName: '',
           contactNumber: '09171234567',
         ),
-        'Enter customer full name.',
+        isNull,
       );
     });
 
-    test('requires contact number', () {
+    test('allows empty contact number', () {
       expect(
         CheckInValidation.validateStep1(
           customerFullName: 'Juan dela Cruz',
           contactNumber: '',
         ),
-        'Enter contact number.',
+        isNull,
       );
     });
 
@@ -50,7 +50,7 @@ void main() {
   });
 
   group('CheckInValidation.validateStep2', () {
-    test('requires plate, brand, color, VR, and slot when parking required', () {
+    test('requires plate, brand, VR, and slot when parking required', () {
       expect(
         CheckInValidation.validateStep2(
           customerFullName: 'Juan dela Cruz',
@@ -90,7 +90,7 @@ void main() {
           requireParkingSlot: true,
           parkingSlotId: 'slot-uuid',
         ),
-        'Enter vehicle color.',
+        isNull,
       );
 
       expect(
@@ -137,26 +137,42 @@ void main() {
         isNull,
       );
     });
+
+    test('passes when name, contact, and color are empty', () {
+      expect(
+        CheckInValidation.validateStep2(
+          customerFullName: '',
+          contactNumber: '',
+          plateNumber: 'ABC 1234',
+          vehicleBrand: 'Toyota Vios',
+          vehicleColor: '',
+          vehicleVrNo: 'VR-1',
+          requireParkingSlot: true,
+          parkingSlotId: 'slot-uuid',
+        ),
+        isNull,
+      );
+    });
   });
 
   group('CheckInValidation.forwardGuardPath', () {
-    test('blocks step 3 when step 1 is incomplete', () {
+    test('blocks step 3 when step 2 is incomplete', () {
       expect(
         CheckInValidation.forwardGuardPath(
           '/check-in/step-3',
           const CheckInState(),
         ),
-        '/check-in/step-1',
+        '/check-in/step-2',
       );
     });
 
-    test('blocks step 5 when signature is missing', () {
+    test('allows step 5 when signature is missing', () {
       expect(
         CheckInValidation.forwardGuardPath(
           '/check-in/step-5',
           _filledThroughStep2(),
         ),
-        '/check-in/step-4',
+        isNull,
       );
     });
 
