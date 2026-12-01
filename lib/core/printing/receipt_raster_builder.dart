@@ -44,13 +44,13 @@ class ReceiptRasterBuilder {
 
   List<int> buildEscPosBytes(CheckInReceiptData data, CapabilityProfile profile) {
     final out = <int>[];
-    for (var part = 1; part <= 3; part++) {
+    for (var part = 1; part <= 2; part++) {
       out.addAll(buildCheckInPartEscPosBytes(data, profile, part));
     }
     return out;
   }
 
-  /// Single tear-off part (1 = attendant, 2 = customer+QR, 3 = key tag).
+  /// Single tear-off part (1 = attendant + key tag, 2 = customer+QR).
   List<int> buildCheckInPartEscPosBytes(
     CheckInReceiptData data,
     CapabilityProfile profile,
@@ -131,6 +131,23 @@ class ReceiptRasterBuilder {
         const _TextBlock('SHIFT CHECKOUTS', bold: true),
         const _GapBlock(2),
         _TwoColumnFieldBlock('Total checkouts', '${data.checkoutCount}'),
+      ]);
+    }
+    blocks.addAll([
+      const _GapBlock(4),
+      const _TextBlock('SUCCEEDING', bold: true),
+      const _GapBlock(2),
+      _TwoColumnFieldBlock(
+        'Succeeding vehicles',
+        '${data.succeedingVehicleCount}',
+      ),
+      _TwoColumnFieldBlock(
+        'Total succeeding hours',
+        data.succeedingHoursLabel,
+      ),
+    ]);
+    if (!data.isExpressCashier) {
+      blocks.addAll([
         const _GapBlock(4),
         const _TextBlock('BY VEHICLE TYPE', bold: true),
         const _GapBlock(2),
@@ -333,7 +350,6 @@ class ReceiptRasterBuilder {
     final blocks = <_Block>[
       ..._blocksForPart(data, 1),
       ..._blocksForPart(data, 2),
-      ..._blocksForPart(data, 3),
     ];
     return _render(blocks);
   }
@@ -386,6 +402,8 @@ class ReceiptRasterBuilder {
             data: data,
             includeQr: false,
           ),
+          const _GapBlock(32),
+          ..._keyTagBlocks(data),
           const _GapBlock(10),
         ],
       2 => [
@@ -398,12 +416,7 @@ class ReceiptRasterBuilder {
           ),
           const _GapBlock(32),
         ],
-      3 => [
-          ...header,
-          ..._keyTagBlocks(data),
-          const _GapBlock(10),
-        ],
-      _ => throw ArgumentError.value(part, 'part', 'must be 1, 2, or 3'),
+      _ => throw ArgumentError.value(part, 'part', 'must be 1 or 2'),
     };
   }
 
@@ -499,9 +512,11 @@ class ReceiptRasterBuilder {
     final ticketId = _checkInQrPayload(data);
     final plate = data.ticket.plateNumber.trim();
     final slot = _slotLine(data);
+    final timeIn = _formatCheckIn(data.ticket.checkInAt);
     return [
       const _TextBlock('CHECK-IN', bold: true),
       const _TextBlock('KEY TAG', bold: true),
+      if (timeIn.trim().isNotEmpty) _TextBlock(timeIn),
       const _DashedRuleBlock(),
       const _GapBlock(6),
       _TextBlock(ticketId, bold: true, large: true),

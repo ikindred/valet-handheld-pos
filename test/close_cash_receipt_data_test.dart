@@ -31,6 +31,8 @@ void main() {
     expect(data.vehicleTypeStats.firstWhere((r) => r.label == 'SUV').count, 1);
     expect(data.actualCashLabel, 'PHP 2,430.00');
     expect(data.activeCheckInCount, 0);
+    expect(data.succeedingVehicleCount, 0);
+    expect(data.succeedingHoursLabel, '0h');
     expect(data.openedAtLabel, isNotEmpty);
     expect(data.closedAtLabel, isNotEmpty);
   });

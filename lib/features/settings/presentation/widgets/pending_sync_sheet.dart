@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../dashboard/presentation/widgets/dashboard_widgets.dart';
@@ -134,6 +134,7 @@ class _PendingSyncSheetState extends State<PendingSyncSheet> {
                               return _PendingSyncTile(
                                 item: items[index],
                                 isExpressCashier: widget.isExpressCashier,
+                                onRemoved: _load,
                               );
                             },
                           ),
@@ -219,15 +220,67 @@ class _PendingSyncTile extends StatelessWidget {
   const _PendingSyncTile({
     required this.item,
     required this.isExpressCashier,
+    required this.onRemoved,
   });
 
   final PendingSyncItem item;
   final bool isExpressCashier;
+  final Future<void> Function() onRemoved;
 
   static const _pesoGlyphFallback = ['Noto Sans', 'Roboto'];
 
   static TextStyle _withPesoFallback(TextStyle base) =>
       base.copyWith(fontFamilyFallback: _pesoGlyphFallback);
+
+  Future<void> _confirmRemove(BuildContext context) async {
+    final tc = AppThemeColors.of(context);
+    final isTicket = item.isTicketRelated;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          'Remove offline data?',
+          style: GoogleFonts.poppins(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: tc.textPrimary,
+          ),
+        ),
+        content: Text(
+          isTicket
+              ? 'This will be deleted from this device and will not sync to the server.'
+              : 'This sync entry will be discarded. The cash session stays on this device but will not sync from this queue item.',
+          style: GoogleFonts.poppins(
+            fontSize: 13,
+            color: tc.textSecondary,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.poppins(color: tc.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Remove',
+              style: GoogleFonts.poppins(
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFFDC2626),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final cubit = context.read<SyncCubit>();
+    await cubit.removeUnsyncedItem(item);
+    await onRemoved();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -240,6 +293,7 @@ class _PendingSyncTile extends StatelessWidget {
     final title = item.displayTitle(isExpressCashier: isExpressCashier);
     final primaryLine = title ?? item.subtitle;
     final showSubtitle = title != null;
+    final reason = item.reason?.trim();
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -283,6 +337,21 @@ class _PendingSyncTile extends StatelessWidget {
                       label: item.statusLabel,
                       failed: failed,
                     ),
+                    IconButton(
+                      tooltip: 'Remove',
+                      onPressed: () => _confirmRemove(context),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      icon: Icon(
+                        LucideIcons.trash2,
+                        size: 16,
+                        color: tc.textSecondary,
+                      ),
+                    ),
                   ],
                 ),
                 if (showSubtitle) ...[
@@ -294,6 +363,19 @@ class _PendingSyncTile extends StatelessWidget {
                         fontSize: 12,
                         color: tc.textSecondary,
                       ),
+                    ),
+                  ),
+                ],
+                if (reason != null && reason.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    reason,
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: failed
+                          ? const Color(0xFFDC2626)
+                          : tc.textSubtitleMuted,
                     ),
                   ),
                 ],

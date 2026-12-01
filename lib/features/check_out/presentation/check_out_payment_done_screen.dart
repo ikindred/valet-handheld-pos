@@ -3,7 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/formatting/peso_currency.dart';
 import '../../../core/theme/app_theme.dart';
@@ -115,13 +115,18 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
         final preview = state.preview;
         final snap = state.receiptSnapshot;
         final peso2 = PesoCurrency.currency(decimalDigits: 2);
-        final total = snap?.totalPesos ??
+        final total =
+            snap?.totalPesos ??
             state.receiptTotalPesos ??
             state.authoritativeTotal ??
             0;
-        final tendered = snap?.amountTendered ?? cubit.parsedTendered() ?? total;
+        final tendered =
+            snap?.amountTendered ?? cubit.parsedTendered() ?? total;
         final change =
-            snap?.changePesos ?? state.receiptChangePesos ?? cubit.changeDue() ?? 0;
+            snap?.changePesos ??
+            state.receiptChangePesos ??
+            cubit.changeDue() ??
+            0;
         final branch = (state.branchName ?? '').trim();
         final thankYou = branch.isEmpty
             ? 'THANK YOU FOR USING VALET MASTER'
@@ -133,7 +138,7 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
           footer: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (AppConfig.debugToolsEnabled && !_receiptPrinted)
+              if (AppConfig.skipReceiptPrintingEnabled && !_receiptPrinted)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: SizedBox(
@@ -163,13 +168,17 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
                 child: FilledButton(
                   onPressed: canFinish ? () => _releaseDone(context) : null,
                   style: FilledButton.styleFrom(
-                    minimumSize:
-                        Size(0, CheckInCompactTokens.footerButtonHeight),
+                    minimumSize: Size(
+                      0,
+                      CheckInCompactTokens.footerButtonHeight,
+                    ),
                     backgroundColor: _orange,
-                    disabledBackgroundColor:
-                        AppThemeColors.of(context).cardBorder,
-                    disabledForegroundColor:
-                        AppThemeColors.of(context).textSecondary,
+                    disabledBackgroundColor: AppThemeColors.of(
+                      context,
+                    ).cardBorder,
+                    disabledForegroundColor: AppThemeColors.of(
+                      context,
+                    ).textSecondary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
@@ -206,7 +215,9 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
                   _printBluetoothCard(
                     context: context,
                     printing: _printing,
-                    onTap: _printing ? null : () => _printReceipt(context, state),
+                    onTap: _printing
+                        ? null
+                        : () => _printReceipt(context, state),
                   ),
                 ],
               );
@@ -235,11 +246,7 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
 
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  leftColumn,
-                  const SizedBox(height: 20),
-                  receipt,
-                ],
+                children: [leftColumn, const SizedBox(height: 20), receipt],
               );
             },
           ),
@@ -280,7 +287,9 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
                 ),
                 Text(
                   'Vehicle may be released to customer',
-                  style: CheckOutUiTokens.bodyOf(context).copyWith(color: _green),
+                  style: CheckOutUiTokens.bodyOf(
+                    context,
+                  ).copyWith(color: _green),
                 ),
               ],
             ),
@@ -304,9 +313,7 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
         color: _orange.withValues(alpha: onTap == null ? 0.65 : 1),
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.08),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
@@ -376,7 +383,9 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
     final plate = snapshot?.plateNumber.trim().isNotEmpty == true
         ? snapshot!.plateNumber
         : (rs?.plate.trim().isNotEmpty == true ? rs!.plate : '—');
-    final customer = rs?.customer.trim().isNotEmpty == true ? rs!.customer : '—';
+    final customer = rs?.customer.trim().isNotEmpty == true
+        ? rs!.customer
+        : '—';
     final duration = snapshot?.durationLabel?.trim().isNotEmpty == true
         ? snapshot!.durationLabel!
         : (rs?.duration.trim().isNotEmpty == true ? rs!.duration : '—');
@@ -417,10 +426,9 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
             'Plate',
             Text(
               plate,
-              style: CheckOutUiTokens.bodyOf(context).copyWith(
-                color: _plateBlue,
-                fontWeight: FontWeight.w600,
-              ),
+              style: CheckOutUiTokens.bodyOf(
+                context,
+              ).copyWith(color: _plateBlue, fontWeight: FontWeight.w600),
             ),
           ),
           row(
@@ -470,17 +478,14 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
       builder: (context, constraints) {
         const dashWidth = 4.0;
         const gap = 3.0;
-        final count =
-            ((constraints.maxWidth) / (dashWidth + gap)).floor().clamp(1, 80);
+        final count = ((constraints.maxWidth) / (dashWidth + gap))
+            .floor()
+            .clamp(1, 80);
         return Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (var i = 0; i < count; i++) ...[
-              Container(
-                width: dashWidth,
-                height: 1,
-                color: dashColor,
-              ),
+              Container(width: dashWidth, height: 1, color: dashColor),
               if (i < count - 1) SizedBox(width: gap),
             ],
           ],
@@ -516,8 +521,8 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
     final plate = snapshot?.plateNumber.trim().isNotEmpty == true
         ? snapshot!.plateNumber
         : (pt?.plate.isNotEmpty == true
-            ? pt!.plate
-            : preview?.releaseSummary.plate ?? '—');
+              ? pt!.plate
+              : preview?.releaseSummary.plate ?? '—');
     final vehicleLine = snapshot?.vehicleReceiptLine.trim().isNotEmpty == true
         ? snapshot!.vehicleReceiptLine
         : (pt?.vehicleReceiptLine ?? '—');
@@ -533,8 +538,8 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
     final slot = snapshot?.slotLine.trim().isNotEmpty == true
         ? snapshot!.slotLine.trim()
         : (pt != null && pt.parkingLocationLine.trim().isNotEmpty
-            ? pt.parkingLocationLine.trim()
-            : '—');
+              ? pt.parkingLocationLine.trim()
+              : '—');
     final valetIn = snapshot?.valetName?.trim().isNotEmpty == true
         ? snapshot!.valetName!
         : (pt?.valetIn?.trim().isNotEmpty == true ? pt!.valetIn! : '—');
@@ -553,11 +558,12 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
     final succeedingAmount = snapshot?.succeedingPesos ?? 0;
     final succeedingLabel = succeedingAmount > 0.009
         ? (snapshot?.succeedingTimeLabel?.trim().isNotEmpty == true
-            ? snapshot!.succeedingTimeLabel!.trim()
-            : 'Succeeding hours')
+              ? snapshot!.succeedingTimeLabel!.trim()
+              : 'Succeeding hours')
         : '';
-    final overnightAmount =
-        snapshot != null && snapshot.overnightApplied ? snapshot.overnightPesos : 0;
+    final overnightAmount = snapshot != null && snapshot.overnightApplied
+        ? snapshot.overnightPesos
+        : 0;
     final total = snapshot?.totalPesos ?? 0;
     final change = snapshot?.changePesos ?? 0;
 
@@ -627,10 +633,7 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'TICKET NUMBER',
-            style: CheckOutUiTokens.fieldLabelOf(context),
-          ),
+          Text('TICKET NUMBER', style: CheckOutUiTokens.fieldLabelOf(context)),
           const SizedBox(height: 4),
           Text(
             ticketNo,
@@ -643,10 +646,9 @@ class _CheckOutPaymentDoneScreenState extends State<CheckOutPaymentDoneScreen> {
           const SizedBox(height: 6),
           Text(
             plate,
-            style: CheckOutUiTokens.bodyOf(context).copyWith(
-              color: _plateBlue,
-              fontWeight: FontWeight.w700,
-            ),
+            style: CheckOutUiTokens.bodyOf(
+              context,
+            ).copyWith(color: _plateBlue, fontWeight: FontWeight.w700),
           ),
           if (vehicleLine != '—') ...[
             const SizedBox(height: 4),

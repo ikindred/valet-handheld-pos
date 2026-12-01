@@ -11,6 +11,7 @@ import '../../../core/logging/valet_log.dart';
 import '../../../core/sync/local_sync_notifier.dart';
 import '../../../data/local/db/app_database.dart';
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/remote/api_error_message.dart';
 import '../../../data/remote/check_in_exceptions.dart';
 import '../../../data/remote/transactions_api.dart';
 import '../../../data/services/cash_session_close_payload.dart';
@@ -35,12 +36,12 @@ class SyncCubit extends Cubit<SyncState> {
     required AuthRepository authRepository,
     required TicketService ticketService,
     LocalSyncNotifier? localSyncNotifier,
-  })  : _db = database,
-        _dio = dio,
-        _auth = authRepository,
-        _ticketService = ticketService,
-        _localSyncNotifier = localSyncNotifier,
-        super(const SyncIdle());
+  }) : _db = database,
+       _dio = dio,
+       _auth = authRepository,
+       _ticketService = ticketService,
+       _localSyncNotifier = localSyncNotifier,
+       super(const SyncIdle());
 
   final AppDatabase _db;
   final Dio _dio;
@@ -53,50 +54,63 @@ class SyncCubit extends Cubit<SyncState> {
   }
 
   Future<int> pendingCount() async {
-    final row = await _db.customSelect(
-      "SELECT COUNT(*) AS c FROM sync_queue WHERE sync_status = 'pending'",
-      readsFrom: {_db.syncQueue},
-    ).getSingle();
+    final row = await _db
+        .customSelect(
+          "SELECT COUNT(*) AS c FROM sync_queue WHERE sync_status = 'pending'",
+          readsFrom: {_db.syncQueue},
+        )
+        .getSingle();
     final queuePending = (row.data['c'] as num?)?.toInt() ?? 0;
     final orphans = await _ticketService.countOrphanPendingTickets();
     return queuePending + orphans;
   }
 
   Future<int> failedCount() async {
-    final row = await _db.customSelect(
-      "SELECT COUNT(*) AS c FROM sync_queue WHERE sync_status = 'failed'",
-      readsFrom: {_db.syncQueue},
-    ).getSingle();
+    final row = await _db
+        .customSelect(
+          "SELECT COUNT(*) AS c FROM sync_queue WHERE sync_status = 'failed'",
+          readsFrom: {_db.syncQueue},
+        )
+        .getSingle();
     return (row.data['c'] as num?)?.toInt() ?? 0;
   }
 
   /// Pending + failed queue rows and orphan tickets for the settings unsynced list.
   Future<List<PendingSyncItem>> listUnsyncedItems() async {
-    final rows = await (_db.select(_db.syncQueue)
-          ..where((q) => q.syncStatus.isIn(['pending', 'failed']))
-          ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
-        .get();
+    final liveBlocker = await _currentFlushBlocker();
+
+    final rows =
+        await (_db.select(_db.syncQueue)
+              ..where((q) => q.syncStatus.isIn(['pending', 'failed']))
+              ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
+            .get();
 
     final items = <PendingSyncItem>[];
     for (final row in rows) {
       Ticket? ticket;
       Shift? shift;
       if (row.queueTableName == 'tickets') {
-        ticket = await (_db.select(_db.tickets)
-              ..where((t) => t.id.equals(row.recordId)))
-            .getSingleOrNull();
+        ticket = await (_db.select(
+          _db.tickets,
+        )..where((t) => t.id.equals(row.recordId))).getSingleOrNull();
       } else if (row.queueTableName == 'shifts') {
-        shift = await (_db.select(_db.shifts)
-              ..where((s) => s.id.equals(row.recordId)))
-            .getSingleOrNull();
+        shift = await (_db.select(
+          _db.shifts,
+        )..where((s) => s.id.equals(row.recordId))).getSingleOrNull();
       }
       items.add(
-        PendingSyncItem.fromQueueRow(row, ticket: ticket, shift: shift),
+        PendingSyncItem.fromQueueRow(
+          row,
+          ticket: ticket,
+          shift: shift,
+          liveBlocker: liveBlocker,
+        ),
       );
     }
 
-    final orphanRows = await _db.customSelect(
-      '''
+    final orphanRows = await _db
+        .customSelect(
+          '''
 SELECT t.id FROM tickets t
 WHERE t.sync_status = 'pending'
   AND t.status != 'draft'
@@ -107,26 +121,72 @@ WHERE t.sync_status = 'pending'
   )
 ORDER BY t.check_in_at ASC
 ''',
-      readsFrom: {_db.tickets, _db.syncQueue},
-    ).get();
+          readsFrom: {_db.tickets, _db.syncQueue},
+        )
+        .get();
 
     for (final row in orphanRows) {
       final tid = row.read<String>('id');
-      final ticket = await (_db.select(_db.tickets)
-            ..where((t) => t.id.equals(tid)))
-          .getSingleOrNull();
+      final ticket = await (_db.select(
+        _db.tickets,
+      )..where((t) => t.id.equals(tid))).getSingleOrNull();
       if (ticket != null) {
-        items.add(PendingSyncItem.fromOrphanTicket(ticket));
+        items.add(
+          PendingSyncItem.fromOrphanTicket(ticket, liveBlocker: liveBlocker),
+        );
       }
     }
 
     return items;
   }
 
+  /// Live flush blocker for pending items (offline / auth / open cash).
+  Future<String?> _currentFlushBlocker() async {
+    final offline =
+        !AppConfig.useStubApi && !await InternetReachability.hasInternet();
+    final session = await _auth.getActiveSession();
+    final hasToken =
+        session != null && (session.authToken?.trim().isNotEmpty ?? false);
+    final checkInsBlocked =
+        !offline && hasToken && await _hasUnsyncedShiftCreate();
+    return flushBlockerFor(
+      offline: offline,
+      hasToken: hasToken,
+      checkInsBlockedByUnsyncedShift: checkInsBlocked,
+    );
+  }
+
+  /// Removes an unsynced queue/orphan item from this device.
+  ///
+  /// Ticket-related: deletes queue row(s) for the ticket + the local ticket.
+  /// Shift-related: deletes only the queue row (keeps the live shift).
+  Future<void> removeUnsyncedItem(PendingSyncItem item) async {
+    if (item.isTicketRelated) {
+      final ticketId = (item.recordId?.trim().isNotEmpty == true)
+          ? item.recordId!.trim()
+          : (item.id.startsWith('orphan:')
+                ? item.id.substring('orphan:'.length)
+                : item.id);
+      if (ticketId.isEmpty) return;
+      await (_db.delete(_db.syncQueue)..where(
+            (q) =>
+                q.queueTableName.equals('tickets') &
+                q.recordId.equals(ticketId),
+          ))
+          .go();
+      await (_db.delete(_db.tickets)..where((t) => t.id.equals(ticketId))).go();
+    } else {
+      await (_db.delete(
+        _db.syncQueue,
+      )..where((q) => q.id.equals(item.id))).go();
+    }
+    _notifyLocalSyncQueueChanged();
+  }
+
   Future<void> retryFailed() async {
     await _db.customStatement(
-      "UPDATE sync_queue SET sync_status = 'pending', retry_count = 0 "
-      "WHERE sync_status = 'failed'",
+      "UPDATE sync_queue SET sync_status = 'pending', retry_count = 0, "
+      "last_error = NULL WHERE sync_status = 'failed'",
     );
     await flush();
   }
@@ -136,12 +196,11 @@ ORDER BY t.check_in_at ASC
   /// Checkout uploads are excluded — a synced check-in does not mean checkout
   /// reached the server.
   Future<void> _reconcileOrphanQueueEntries() async {
-    await _db.customStatement(
-      '''
+    await _db.customStatement('''
 UPDATE sync_queue
 SET sync_status = 'synced'
 WHERE sync_status IN ('pending', 'failed')
-  AND operation NOT IN ('checkout/finalize', 'void', 'patch/plate')
+  AND operation NOT IN ('checkout/finalize', 'void', 'patch/plate', 'patch/amount', 'patch/check-in-time')
   AND (
     (table_name = 'tickets' AND record_id IN (
       SELECT id FROM tickets WHERE sync_status = 'synced'
@@ -150,44 +209,26 @@ WHERE sync_status IN ('pending', 'failed')
       SELECT id FROM shifts WHERE sync_status = 'synced'
     ))
   )
-''',
-    );
+''');
     await _reconcileResumedShiftCreates();
   }
 
   /// Stub-only: marks pending tickets with `server_ticket_id` without HTTP.
   Future<void> _reconcileServerBackedTicketsStub() async {
-    await _db.customStatement(
-      '''
+    await _db.customStatement('''
 UPDATE tickets
 SET sync_status = 'synced'
 WHERE sync_status = 'pending'
   AND server_ticket_id IS NOT NULL
   AND TRIM(server_ticket_id) != ''
-''',
-    );
+''');
   }
 
-  /// Clears stale shift-create queue rows after cache clear + login resume
-  /// (`applyServerOpenCashFlag` used opening_float = 0 before [resumeServerSession]).
+  /// Clears orphan shift-create queue rows when the local shift is already
+  /// synced (server-resumed session). Never marks a pending local shift synced
+  /// without HTTP — that breaks offline open cash with opening_float = 0.
   Future<void> _reconcileResumedShiftCreates() async {
-    await _db.customStatement(
-      '''
-UPDATE shifts
-SET sync_status = 'synced'
-WHERE status = 'open'
-  AND opening_float = 0
-  AND sync_status = 'pending'
-  AND id IN (
-    SELECT record_id FROM sync_queue
-    WHERE table_name = 'shifts'
-      AND operation = 'create'
-      AND sync_status IN ('pending', 'failed')
-  )
-''',
-    );
-    await _db.customStatement(
-      '''
+    await _db.customStatement('''
 UPDATE sync_queue
 SET sync_status = 'synced'
 WHERE table_name = 'shifts'
@@ -195,10 +236,38 @@ WHERE table_name = 'shifts'
   AND sync_status IN ('pending', 'failed')
   AND record_id IN (
     SELECT id FROM shifts
-    WHERE status = 'open' AND opening_float = 0 AND sync_status = 'synced'
+    WHERE status = 'open' AND sync_status = 'synced'
   )
+''');
+  }
+
+  Future<bool> _hasUnsyncedShiftCreate() async {
+    final row = await _db
+        .customSelect(
+          '''
+SELECT COUNT(*) AS c FROM sync_queue
+WHERE table_name = 'shifts'
+  AND operation = 'create'
+  AND sync_status IN ('pending', 'failed')
 ''',
-    );
+          readsFrom: {_db.syncQueue},
+        )
+        .getSingle();
+    return ((row.data['c'] as num?)?.toInt() ?? 0) > 0;
+  }
+
+  /// User-facing reason a flush left work unsynced (null = no known blocker).
+  static String? flushBlockerFor({
+    required bool offline,
+    required bool hasToken,
+    required bool checkInsBlockedByUnsyncedShift,
+  }) {
+    if (offline) return 'No internet connection.';
+    if (!hasToken) return 'Sign in online to sync pending transactions.';
+    if (checkInsBlockedByUnsyncedShift) {
+      return 'Open cash not synced to server yet.';
+    }
+    return null;
   }
 
   /// Clears phantom pending counts when the queue is empty but local tickets
@@ -210,8 +279,8 @@ WHERE table_name = 'shifts'
       return;
     }
 
-    final clearedActive =
-        await _ticketService.reconcileActiveServerBackedOrphans();
+    final clearedActive = await _ticketService
+        .reconcileActiveServerBackedOrphans();
     if (clearedActive > 0) {
       ValetLog.debug(
         'SyncCubit.flush',
@@ -221,8 +290,8 @@ WHERE table_name = 'shifts'
 
     final tok = token ?? (await _auth.getActiveSession())?.authToken;
     if (tok != null && tok.isNotEmpty) {
-      final listLinked =
-          await _ticketService.reconcileOfflineTicketsFromServerList(tok);
+      final listLinked = await _ticketService
+          .reconcileOfflineTicketsFromServerList(tok);
       if (listLinked > 0) {
         ValetLog.debug(
           'SyncCubit.flush',
@@ -230,8 +299,9 @@ WHERE table_name = 'shifts'
         );
       }
 
-      final verified =
-          await _ticketService.reconcilePendingServerBackedTickets(tok);
+      final verified = await _ticketService.reconcilePendingServerBackedTickets(
+        tok,
+      );
       if (verified > 0) {
         ValetLog.debug(
           'SyncCubit.flush',
@@ -254,19 +324,39 @@ WHERE table_name = 'shifts'
   Future<void> _flushBody() async {
     emit(const SyncInProgress());
     try {
+      String? blocker;
       if (!AppConfig.useStubApi && !await InternetReachability.hasInternet()) {
         ValetLog.debug('SyncCubit.flush', 'skip — offline');
-        emit(SyncComplete(
-          synced: 0,
-          failed: await failedCount(),
-          pending: await pendingCount(),
-        ));
+        final pending = await pendingCount();
+        emit(
+          SyncComplete(
+            synced: 0,
+            failed: await failedCount(),
+            pending: pending,
+            blocker: pending > 0
+                ? flushBlockerFor(
+                    offline: true,
+                    hasToken: true,
+                    checkInsBlockedByUnsyncedShift: false,
+                  )
+                : null,
+          ),
+        );
         return;
       }
       var syncedThisRun = 0;
       if (AppConfig.useStubApi) {
         await _reconcileServerBackedTicketsStub();
       }
+      // Auto-retry failed check-ins so one failed flush does not leave the
+      // first express ticket stuck while later online saves succeed.
+      await _db.customStatement('''
+UPDATE sync_queue
+SET sync_status = 'pending', last_error = NULL
+WHERE sync_status = 'failed'
+  AND table_name = 'tickets'
+  AND operation = 'checkin'
+''');
       await _reconcileOrphanQueueEntries();
       final reEnqueued = await _ticketService.reconcileOrphanPendingTickets();
       if (reEnqueued > 0) {
@@ -275,17 +365,20 @@ WHERE table_name = 'shifts'
           're-enqueued $reEnqueued orphan pending ticket(s)',
         );
       }
-      var queuePending = await (_db.select(_db.syncQueue)
-            ..where((q) => q.syncStatus.equals('pending'))
-            ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
-          .get();
+      var queuePending =
+          await (_db.select(_db.syncQueue)
+                ..where((q) => q.syncStatus.equals('pending'))
+                ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
+              .get();
 
       if (queuePending.isEmpty) {
-        emit(SyncComplete(
-          synced: 0,
-          failed: await failedCount(),
-          pending: await pendingCount(),
-        ));
+        emit(
+          SyncComplete(
+            synced: 0,
+            failed: await failedCount(),
+            pending: await pendingCount(),
+          ),
+        );
         return;
       }
 
@@ -300,18 +393,24 @@ WHERE table_name = 'shifts'
         final token = session?.authToken;
         if (token == null || token.isEmpty) {
           ValetLog.debug('SyncCubit.flush', 'skip HTTP — no bearer token');
+          blocker = flushBlockerFor(
+            offline: false,
+            hasToken: false,
+            checkInsBlockedByUnsyncedShift: false,
+          );
         } else {
-          final listLinked =
-              await _ticketService.reconcileOfflineTicketsFromServerList(token);
+          final listLinked = await _ticketService
+              .reconcileOfflineTicketsFromServerList(token);
           if (listLinked > 0) {
             ValetLog.debug(
               'SyncCubit.flush',
               'reconciled $listLinked offline ticket(s) from server list',
             );
-            queuePending = await (_db.select(_db.syncQueue)
-                  ..where((q) => q.syncStatus.equals('pending'))
-                  ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
-                .get();
+            queuePending =
+                await (_db.select(_db.syncQueue)
+                      ..where((q) => q.syncStatus.equals('pending'))
+                      ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
+                    .get();
           }
 
           final reopened = await _ticketService.reconcileStaleCheckoutUploads(
@@ -322,14 +421,15 @@ WHERE table_name = 'shifts'
               'SyncCubit.flush',
               'reopened $reopened stale checkout upload(s)',
             );
-            queuePending = await (_db.select(_db.syncQueue)
-                  ..where((q) => q.syncStatus.equals('pending'))
-                  ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
-                .get();
+            queuePending =
+                await (_db.select(_db.syncQueue)
+                      ..where((q) => q.syncStatus.equals('pending'))
+                      ..orderBy([(q) => OrderingTerm.asc(q.createdAt)]))
+                    .get();
           }
 
-          final verified =
-              await _ticketService.reconcilePendingServerBackedTickets(token);
+          final verified = await _ticketService
+              .reconcilePendingServerBackedTickets(token);
           if (verified > 0) {
             ValetLog.debug(
               'SyncCubit.flush',
@@ -340,14 +440,12 @@ WHERE table_name = 'shifts'
 
           final shiftCreateRows = queuePending
               .where(
-                (r) =>
-                    r.queueTableName == 'shifts' && r.operation == 'create',
+                (r) => r.queueTableName == 'shifts' && r.operation == 'create',
               )
               .toList();
           final shiftUpdateRows = queuePending
               .where(
-                (r) =>
-                    r.queueTableName == 'shifts' && r.operation != 'create',
+                (r) => r.queueTableName == 'shifts' && r.operation != 'create',
               )
               .toList();
           final checkInRows = queuePending
@@ -365,8 +463,16 @@ WHERE table_name = 'shifts'
               .toList();
           final voidRows = queuePending
               .where(
+                (r) => r.queueTableName == 'tickets' && r.operation == 'void',
+              )
+              .toList();
+          final ticketPatchRows = queuePending
+              .where(
                 (r) =>
-                    r.queueTableName == 'tickets' && r.operation == 'void',
+                    r.queueTableName == 'tickets' &&
+                    (r.operation == 'patch/plate' ||
+                        r.operation == 'patch/amount' ||
+                        r.operation == 'patch/check-in-time'),
               )
               .toList();
           final otherRows = queuePending
@@ -391,11 +497,21 @@ WHERE table_name = 'shifts'
                 e,
                 st,
               );
-              await _markQueueFailed(row);
+              await _markQueueFailed(row, error: e);
             }
           }
 
-          if (checkInRows.isNotEmpty) {
+          if (checkInRows.isNotEmpty && await _hasUnsyncedShiftCreate()) {
+            ValetLog.debug(
+              'SyncCubit.flush',
+              'skip check-ins — shift open not synced to server yet',
+            );
+            blocker = flushBlockerFor(
+              offline: false,
+              hasToken: true,
+              checkInsBlockedByUnsyncedShift: true,
+            );
+          } else if (checkInRows.isNotEmpty) {
             try {
               syncedThisRun += await _ticketService.syncPendingCheckInsBatch(
                 checkInRows,
@@ -408,6 +524,7 @@ WHERE table_name = 'shifts'
                   'SyncCubit.flush',
                   'batch check-in skipped — network',
                 );
+                blocker ??= 'Could not reach server. Try Sync again.';
               } else {
                 ValetLog.error(
                   'SyncCubit.flush',
@@ -416,18 +533,13 @@ WHERE table_name = 'shifts'
                   st,
                 );
                 for (final row in checkInRows) {
-                  await _markQueueFailed(row);
+                  await _markQueueFailed(row, error: e);
                 }
               }
             } catch (e, st) {
-              ValetLog.error(
-                'SyncCubit.flush',
-                'batch check-in failed',
-                e,
-                st,
-              );
+              ValetLog.error('SyncCubit.flush', 'batch check-in failed', e, st);
               for (final row in checkInRows) {
-                await _markQueueFailed(row);
+                await _markQueueFailed(row, error: e);
               }
             }
           }
@@ -453,18 +565,13 @@ WHERE table_name = 'shifts'
                   st,
                 );
                 for (final row in checkOutRows) {
-                  await _markQueueFailed(row);
+                  await _markQueueFailed(row, error: e);
                 }
               }
             } catch (e, st) {
-              ValetLog.error(
-                'SyncCubit.flush',
-                'batch checkout failed',
-                e,
-                st,
-              );
+              ValetLog.error('SyncCubit.flush', 'batch checkout failed', e, st);
               for (final row in checkOutRows) {
-                await _markQueueFailed(row);
+                await _markQueueFailed(row, error: e);
               }
             }
           }
@@ -490,19 +597,32 @@ WHERE table_name = 'shifts'
                   st,
                 );
                 for (final row in voidRows) {
-                  await _markQueueFailed(row);
+                  await _markQueueFailed(row, error: e);
                 }
               }
             } catch (e, st) {
+              ValetLog.error('SyncCubit.flush', 'batch void failed', e, st);
+              for (final row in voidRows) {
+                await _markQueueFailed(row, error: e);
+              }
+            }
+          }
+
+          for (final row in ticketPatchRows) {
+            try {
+              await _syncQueueRow(
+                row: row,
+                token: token,
+                onSynced: () => syncedThisRun++,
+              );
+            } catch (e, st) {
               ValetLog.error(
                 'SyncCubit.flush',
-                'batch void failed',
+                'ticket patch failed queueId=${row.id} recordId=${row.recordId}',
                 e,
                 st,
               );
-              for (final row in voidRows) {
-                await _markQueueFailed(row);
-              }
+              await _markQueueFailed(row, error: e);
             }
           }
 
@@ -520,7 +640,7 @@ WHERE table_name = 'shifts'
                 e,
                 st,
               );
-              await _markQueueFailed(row);
+              await _markQueueFailed(row, error: e);
             }
           }
 
@@ -528,18 +648,24 @@ WHERE table_name = 'shifts'
         }
       }
 
-      emit(SyncComplete(
-        synced: syncedThisRun,
-        failed: await failedCount(),
-        pending: await pendingCount(),
-      ));
+      final pendingAfter = await pendingCount();
+      emit(
+        SyncComplete(
+          synced: syncedThisRun,
+          failed: await failedCount(),
+          pending: pendingAfter,
+          blocker: pendingAfter > 0 ? blocker : null,
+        ),
+      );
     } catch (e, st) {
       ValetLog.error('SyncCubit.flush', 'unexpected', e, st);
-      emit(SyncComplete(
-        synced: 0,
-        failed: await failedCount(),
-        pending: await pendingCount(),
-      ));
+      emit(
+        SyncComplete(
+          synced: 0,
+          failed: await failedCount(),
+          pending: await pendingCount(),
+        ),
+      );
     } finally {
       _notifyLocalSyncQueueChanged();
     }
@@ -560,7 +686,7 @@ WHERE table_name = 'shifts'
         e,
         st,
       );
-      await _markQueueFailed(row);
+      await _markQueueFailed(row, reason: 'Invalid sync payload');
       return;
     }
     final payloadMap = _asPayloadMap(rawPayload);
@@ -570,7 +696,7 @@ WHERE table_name = 'shifts'
         'payload is not a JSON object queueId=${row.id}',
         StateError('SYNC_PAYLOAD'),
       );
-      await _markQueueFailed(row);
+      await _markQueueFailed(row, reason: 'Invalid sync payload');
       return;
     }
 
@@ -586,7 +712,7 @@ WHERE table_name = 'shifts'
           e,
           st,
         );
-        await _markQueueFailed(row);
+        await _markQueueFailed(row, error: e);
       } catch (e, st) {
         ValetLog.error(
           'SyncCubit.flush',
@@ -594,7 +720,64 @@ WHERE table_name = 'shifts'
           e,
           st,
         );
-        await _markQueueFailed(row);
+        await _markQueueFailed(row, error: e);
+      }
+      return;
+    }
+
+    if (row.queueTableName == 'tickets' && row.operation == 'patch/amount') {
+      try {
+        await _ticketService.syncQueuedAmountAdjust(payloadMap, token);
+        await _markQueueSynced(row);
+        onSynced();
+      } on TransactionsApiException catch (e, st) {
+        if (e.statusCode == 404) {
+          // Check-in may still be catching up — keep pending for next flush.
+          ValetLog.debug(
+            'SyncCubit.flush',
+            'amount adjust deferred (404) recordId=${row.recordId}',
+          );
+          return;
+        }
+        if (e.statusCode == 409) {
+          // Already closed / not adjustable — drop queue; local fee stays.
+          await _markQueueSynced(row);
+          onSynced();
+          return;
+        }
+        ValetLog.error(
+          'SyncCubit.flush',
+          'amount adjust client error recordId=${row.recordId}',
+          e,
+          st,
+        );
+        await _markQueueFailed(row, error: e);
+      } catch (e, st) {
+        ValetLog.error(
+          'SyncCubit.flush',
+          'amount adjust failed recordId=${row.recordId}',
+          e,
+          st,
+        );
+        await _markQueueFailed(row, error: e);
+      }
+      return;
+    }
+
+    if (row.queueTableName == 'tickets' &&
+        row.operation == 'patch/check-in-time') {
+      try {
+        await _ticketService.syncQueuedCheckInTimePatch(payloadMap, token);
+        await _markQueueSynced(row);
+        onSynced();
+      } catch (e, st) {
+        ValetLog.error(
+          'SyncCubit.flush',
+          'check-in time patch failed recordId=${row.recordId}',
+          e,
+          st,
+        );
+        await _markQueueFailed(row, error: e);
       }
       return;
     }
@@ -606,6 +789,7 @@ WHERE table_name = 'shifts'
         onSynced();
       } on TransactionsApiException catch (e, st) {
         if (e.statusCode == 409) {
+          await _ticketService.markVoidFullySettled(row.recordId);
           await _markQueueSynced(row);
           onSynced();
           return;
@@ -616,7 +800,7 @@ WHERE table_name = 'shifts'
           e,
           st,
         );
-        await _markQueueFailed(row);
+        await _markQueueFailed(row, error: e);
       } catch (e, st) {
         ValetLog.error(
           'SyncCubit.flush',
@@ -624,7 +808,7 @@ WHERE table_name = 'shifts'
           e,
           st,
         );
-        await _markQueueFailed(row);
+        await _markQueueFailed(row, error: e);
       }
       return;
     }
@@ -637,11 +821,11 @@ WHERE table_name = 'shifts'
       } on DioException catch (e, st) {
         final status = e.response?.statusCode;
         if (status == 409) {
-          final reconciled =
-              await _ticketService.reconcileLocalTicketFromServerLookup(
-            localTicketId: row.recordId,
-            token: token,
-          );
+          final reconciled = await _ticketService
+              .reconcileLocalTicketFromServerLookup(
+                localTicketId: row.recordId,
+                token: token,
+              );
           if (reconciled) {
             await _markQueueSynced(row);
             onSynced();
@@ -655,7 +839,7 @@ WHERE table_name = 'shifts'
             e,
             st,
           );
-          await _markQueueFailed(row);
+          await _markQueueFailed(row, error: e);
         } else {
           ValetLog.error(
             'SyncCubit.flush',
@@ -668,11 +852,11 @@ WHERE table_name = 'shifts'
       } catch (e, st) {
         if (e is VrNumberConflictOnServerException ||
             e is VehicleAlreadyCheckedInException) {
-          final reconciled =
-              await _ticketService.reconcileLocalTicketFromServerLookup(
-            localTicketId: row.recordId,
-            token: token,
-          );
+          final reconciled = await _ticketService
+              .reconcileLocalTicketFromServerLookup(
+                localTicketId: row.recordId,
+                token: token,
+              );
           if (reconciled) {
             await _markQueueSynced(row);
             onSynced();
@@ -685,7 +869,7 @@ WHERE table_name = 'shifts'
           e,
           st,
         );
-        await _markQueueFailed(row);
+        await _markQueueFailed(row, error: e);
       }
       return;
     }
@@ -700,7 +884,7 @@ WHERE table_name = 'shifts'
             'id=${row.id} recordId=${row.recordId} payload=${row.payload}',
         StateError('SYNC_ROUTE'),
       );
-      await _markQueueFailed(row);
+      await _markQueueFailed(row, reason: 'Unknown sync operation');
       return;
     }
     if (hops.isEmpty) {
@@ -710,7 +894,7 @@ WHERE table_name = 'shifts'
             '(server transaction must exist first)',
         StateError('SYNC_TICKET_NO_SERVER_ID'),
       );
-      await _markQueueFailed(row);
+      await _markQueueFailed(row, reason: 'Missing server ticket id');
       return;
     }
 
@@ -743,12 +927,26 @@ WHERE table_name = 'shifts'
             allOk = false;
             break;
           }
+          if (row.queueTableName == 'shifts' &&
+              row.operation == 'update' &&
+              isCashSessionAlreadyClosedResponse(code, response.data)) {
+            await _markQueueSynced(row);
+            await _markEntitySynced(row);
+            onSynced();
+            allOk = false;
+            break;
+          }
           ValetLog.error(
             'SyncCubit.flush',
             'client error $code ${h.method} ${h.url} body=${h.body}',
             StateError('HTTP_$code'),
           );
-          await _markQueueFailed(row);
+          await _markQueueFailed(
+            row,
+            reason:
+                messageFromResponseData(response.data) ??
+                'Server returned error $code',
+          );
           allOk = false;
           break;
         }
@@ -770,6 +968,12 @@ WHERE table_name = 'shifts'
           await _markQueueSynced(row);
           await _markEntitySynced(row);
           onSynced();
+        } else if (row.queueTableName == 'shifts' &&
+            row.operation == 'update' &&
+            isCashSessionAlreadyClosedResponse(status, e.response?.data)) {
+          await _markQueueSynced(row);
+          await _markEntitySynced(row);
+          onSynced();
         } else {
           ValetLog.error(
             'SyncCubit.flush',
@@ -777,15 +981,10 @@ WHERE table_name = 'shifts'
             e,
             st,
           );
-          await _markQueueFailed(row);
+          await _markQueueFailed(row, error: e);
         }
       } else {
-        ValetLog.error(
-          'SyncCubit.flush',
-          'retry $method $url',
-          e,
-          st,
-        );
+        ValetLog.error('SyncCubit.flush', 'retry $method $url', e, st);
         await _incrementRetry(row);
       }
     }
@@ -858,18 +1057,15 @@ WHERE table_name = 'shifts'
         ),
       ];
       final fee = body['fee'];
-      final feeVal =
-          fee is num ? fee.toDouble() : double.tryParse('$fee') ?? 0.0;
+      final feeVal = fee is num
+          ? fee.toDouble()
+          : double.tryParse('$fee') ?? 0.0;
       if (feeVal > 0) {
         hops.add(
-          _SyncHop(
-            'POST',
-            AppConfig.transactionPayUrl(sid),
-            <String, dynamic>{
-              'method': 'cash',
-              'amount_paid': feeVal,
-            },
-          ),
+          _SyncHop('POST', AppConfig.transactionPayUrl(sid), <String, dynamic>{
+            'method': 'cash',
+            'amount_paid': feeVal,
+          }),
         );
       }
       return hops;
@@ -902,35 +1098,101 @@ WHERE table_name = 'shifts'
 
   Future<void> _markQueueSynced(SyncQueueData row) async {
     await (_db.update(_db.syncQueue)..where((q) => q.id.equals(row.id))).write(
-          const SyncQueueCompanion(syncStatus: Value('synced')),
-        );
+      const SyncQueueCompanion(
+        syncStatus: Value('synced'),
+        lastError: Value(null),
+      ),
+    );
   }
 
-  Future<void> _markQueueFailed(SyncQueueData row) async {
+  Future<void> _markQueueFailed(
+    SyncQueueData row, {
+    Object? error,
+    String? reason,
+  }) async {
+    final msg = _truncateSyncReason(
+      reason ??
+          (error != null ? reasonFromSyncError(error) : null) ??
+          'Sync failed',
+    );
     await (_db.update(_db.syncQueue)..where((q) => q.id.equals(row.id))).write(
-          const SyncQueueCompanion(syncStatus: Value('failed')),
-        );
+      SyncQueueCompanion(
+        syncStatus: const Value('failed'),
+        lastError: Value(msg),
+      ),
+    );
+  }
+
+  static String _truncateSyncReason(String raw) {
+    final t = raw.trim();
+    if (t.length <= 400) return t;
+    return '${t.substring(0, 397)}...';
+  }
+
+  /// User-facing text from a sync failure exception.
+  static String reasonFromSyncError(Object error) {
+    if (error is TransactionsApiException) {
+      final m = error.message.trim();
+      if (m.isNotEmpty) return m;
+    }
+    if (error is VrNumberConflictOnServerException) {
+      return error.toString();
+    }
+    if (error is VehicleAlreadyCheckedInException) {
+      return error.toString();
+    }
+    if (error is CheckInValidationException) {
+      final m = error.message.trim();
+      if (m.isNotEmpty) return m;
+    }
+    if (error is CheckInApiException) {
+      final m = error.message.trim();
+      if (m.isNotEmpty) return m;
+    }
+    if (error is DioException) {
+      final fromBody = parseApiErrorUserMessage(error);
+      if (fromBody != null && fromBody.trim().isNotEmpty) {
+        return fromBody.trim();
+      }
+      final status = error.response?.statusCode;
+      if (status != null) return 'Server returned error $status';
+      if (error.type == DioExceptionType.connectionError ||
+          error.error is SocketException) {
+        return 'Could not reach server. Try Sync again.';
+      }
+    }
+    if (error is StateError) {
+      final m = error.message.trim();
+      if (m == 'SYNC_PAYLOAD') return 'Invalid sync payload';
+      if (m == 'SYNC_ROUTE') return 'Unknown sync operation';
+      if (m == 'SYNC_TICKET_NO_SERVER_ID') {
+        return 'Missing server ticket id';
+      }
+      if (m.startsWith('HTTP_')) {
+        return 'Server returned error ${m.substring(5)}';
+      }
+      if (m.isNotEmpty) return m;
+    }
+    final s = error.toString().trim();
+    if (s.isNotEmpty && s != 'Exception') return s;
+    return 'Sync failed';
   }
 
   Future<void> _incrementRetry(SyncQueueData row) async {
     await (_db.update(_db.syncQueue)..where((q) => q.id.equals(row.id))).write(
-          SyncQueueCompanion(retryCount: Value(row.retryCount + 1)),
-        );
+      SyncQueueCompanion(retryCount: Value(row.retryCount + 1)),
+    );
   }
 
   Future<void> _markEntitySynced(SyncQueueData row) async {
     switch (row.queueTableName) {
       case 'shifts':
         await (_db.update(_db.shifts)..where((s) => s.id.equals(row.recordId)))
-            .write(
-          const ShiftsCompanion(syncStatus: Value('synced')),
-        );
+            .write(const ShiftsCompanion(syncStatus: Value('synced')));
         break;
       case 'tickets':
         await (_db.update(_db.tickets)..where((t) => t.id.equals(row.recordId)))
-            .write(
-          const TicketsCompanion(syncStatus: Value('synced')),
-        );
+            .write(const TicketsCompanion(syncStatus: Value('synced')));
         break;
     }
   }

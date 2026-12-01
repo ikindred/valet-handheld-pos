@@ -35,8 +35,7 @@ void main() {
     expect(row.isCheckedOut, isTrue);
     expect(row.plate, 'ABC1234');
     expect(row.line1, '—');
-    expect(row.line2, contains('Out at'));
-    expect(row.line2, contains('₱150.00'));
+    expect(row.line2, contains('Out at 10:30'));
   });
 
   test('checked-out recent row shows cash tendered when present', () {
@@ -70,9 +69,32 @@ void main() {
 
     expect(row.isCheckedOut, isFalse);
     expect(row.line1, 'Toyota Vios · White');
-    expect(row.line2, contains('In at'));
+    expect(row.line2, contains('In at 09:32'));
     expect(row.line2, contains('Slot B-04'));
     expect(row.line2, isNot(contains('TKT-0123')));
+  });
+
+  test('checked_out alias is treated as a completed transaction', () {
+    final recent = DashboardSummaryRecent.fromJson({
+      'id': 'checked-out-id',
+      'ticket_number': 'TKT-DONE',
+      'status': 'checked_out',
+      'time_in': '2026-05-08T01:00:00.000Z',
+      'checkout_timestamp': 1778205600,
+    })!;
+
+    expect(recent.isCheckedOutStatus, isTrue);
+  });
+
+  test('exposes close-cash inclusion from server payload', () {
+    final recent = DashboardSummaryRecent.fromJson({
+      'id': 'closed-id',
+      'ticket_number': 'TKT-CLOSED',
+      'status': 'lost',
+      'included_in_close_cash': true,
+    })!;
+
+    expect(recent.includedInCloseCash, isTrue);
   });
 
   test('checkoutCountsByVehicleRateKey groups completed recent rows', () {

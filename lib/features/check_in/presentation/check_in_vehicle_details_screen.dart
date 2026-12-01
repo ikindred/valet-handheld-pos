@@ -11,6 +11,7 @@ import '../../../data/repositories/auth_repository.dart';
 import '../../../data/services/parking_layout_service.dart';
 import '../../../data/services/rate_fetch_service.dart';
 import '../../../data/services/rate_service.dart';
+import '../../../core/formatting/vr_number.dart';
 import '../domain/check_in_demo_defaults.dart';
 import '../domain/check_in_validation.dart';
 import '../domain/vehicle_body_type.dart';
@@ -219,7 +220,7 @@ class _CheckInVehicleDetailsScreenState
       plateNumber: _plateCtrl.text.trim(),
       vehicleBrand: _brandCtrl.text.trim(),
       vehicleColor: _colorCtrl.text.trim(),
-      vehicleVrNo: _vrNoCtrl.text.trim().toUpperCase(),
+      vehicleVrNo: normalizeVrNumber(_vrNoCtrl.text),
     );
     final error = CheckInValidation.validateStep2FromState(
       cubit.state,
@@ -276,16 +277,18 @@ class _CheckInVehicleDetailsScreenState
       label: 'VR NO.',
       child: CheckInTextField(
         controller: _vrNoCtrl,
-        hint: 'e.g. VR-12345',
-        keyboardType: TextInputType.text,
-        textCapitalization: TextCapitalization.characters,
+        hint: 'e.g. 12345',
+        keyboardType: TextInputType.number,
+        textCapitalization: TextCapitalization.none,
         inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-]')),
-          TextInputFormatter.withFunction(
-            (old, value) => value.copyWith(text: value.text.toUpperCase()),
-          ),
+          FilteringTextInputFormatter.digitsOnly,
         ],
-        valueStyle: CheckInCompactTokens.fieldValue(),
+        valueStyle: CheckInCompactTokens.fieldValue().copyWith(
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFF68D00),
+          letterSpacing: 0.4,
+        ),
       ),
     );
   }
@@ -318,7 +321,7 @@ class _CheckInVehicleDetailsScreenState
 
   Widget _colorRow() {
     return CheckInFormField(
-      label: 'COLOR',
+      label: 'COLOR (OPTIONAL)',
       child: CheckInTextField(
         controller: _colorCtrl,
         hint: 'e.g. Silver',

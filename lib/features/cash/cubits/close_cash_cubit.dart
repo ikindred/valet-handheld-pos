@@ -35,6 +35,8 @@ class CloseCashCubit extends Cubit<CloseCashState> {
 
   CloseCashLoaded? get lastLoaded => _loaded;
 
+  var _closeInFlight = false;
+
   Future<void> loadShift(int localUserId) async {
     emit(const CloseCashLoading());
     try {
@@ -99,7 +101,11 @@ class CloseCashCubit extends Cubit<CloseCashState> {
   }
 
   Future<void> attemptCloseShift(int localUserId) async {
-    if (state is CloseCashSuccess) return;
+    if (state is CloseCashSuccess ||
+        state is CloseCashConfirming ||
+        _closeInFlight) {
+      return;
+    }
     final cur = _loaded;
     if (cur == null) return;
     final blocked = await _blockingReasonForClose(
@@ -114,20 +120,23 @@ class CloseCashCubit extends Cubit<CloseCashState> {
   }
 
   Future<void> _executeCloseShift(int localUserId) async {
+    if (_closeInFlight || state is CloseCashSuccess) return;
     final cur = _loaded;
     if (cur == null) return;
 
-    final blockedBefore = await _blockingReasonForClose(
-      cur.shift.id,
-      cur.shift.userId,
-    );
-    if (blockedBefore != null) {
-      emit(CloseCashBlocked(blockedBefore));
-      return;
-    }
-
-    emit(const CloseCashConfirming());
+    _closeInFlight = true;
     try {
+      final blockedBefore = await _blockingReasonForClose(
+        cur.shift.id,
+        cur.shift.userId,
+        flushBeforeCheck: false,
+      );
+      if (blockedBefore != null) {
+        emit(CloseCashBlocked(blockedBefore));
+        return;
+      }
+
+      emit(const CloseCashConfirming());
       final site = await _auth.branchAndAreaFromDb();
       final acct = await _auth.offlineAccountById(localUserId);
       final closedShift = await _shifts.closeShift(
@@ -135,14 +144,6 @@ class CloseCashCubit extends Cubit<CloseCashState> {
         closingCash: cur.actualCash,
         awaitRemoteClose: true,
       );
-      final blockedAfter = await _blockingReasonForClose(
-        cur.shift.id,
-        cur.shift.userId,
-      );
-      if (blockedAfter != null) {
-        emit(CloseCashBlocked(blockedAfter));
-        return;
-      }
 
       final purgeResult = await _purge.purgeAfterCloseCash(
         closedShiftId: cur.shift.id,
@@ -172,14 +173,24 @@ class CloseCashCubit extends Cubit<CloseCashState> {
       // stay on this screen and reprint the close-cash receipt.
       emit(CloseCashSuccess(receipt: receipt));
     } catch (e) {
-      emit(CloseCashError(e.toString()));
+      emit(CloseCashError(_closeCashErrorMessage(e)));
+    } finally {
+      _closeInFlight = false;
     }
+  }
+
+  String _closeCashErrorMessage(Object e) {
+    if (e is StateError && e.message == 'SHIFT_NOT_FOUND') {
+      return 'This shift was already closed. Refresh and try again.';
+    }
+    return e.toString();
   }
 
   Future<String?> _blockingReasonForClose(
     String shiftId,
-    String cashierUserId,
-  ) {
+    String cashierUserId, {
+    bool flushBeforeCheck = true,
+  }) {
     return CloseCashPrerequisites.blockingReason(
       shiftId: shiftId,
       hasInternet: InternetReachability.hasInternet,
@@ -196,6 +207,7 @@ class CloseCashCubit extends Cubit<CloseCashState> {
       failedSyncCount: () => _sync.failedCount(),
       pendingTicketSyncCount: _purge.countPendingSyncTicketsForUser,
       cashierUserId: cashierUserId,
+      flushBeforeCheck: flushBeforeCheck,
     );
   }
 

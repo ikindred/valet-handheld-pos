@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/connectivity/internet_reachability.dart';
 import '../../../core/storage/offline_mode_prefs.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/ui/app_background.dart';
@@ -37,6 +38,12 @@ class _OfflineLoginScreenState extends State<OfflineLoginScreen> {
   }
 
   Future<void> _loadContext() async {
+    final online = await InternetReachability.hasInternet();
+    if (!mounted) return;
+    if (online) {
+      context.go('/login');
+      return;
+    }
     final repo = context.read<AuthRepository>();
     final session = await repo.getActiveSession();
     if (session == null) {
@@ -82,6 +89,12 @@ class _OfflineLoginScreenState extends State<OfflineLoginScreen> {
       _error = null;
       _loading = true;
     });
+    final online = await InternetReachability.hasInternet();
+    if (!mounted) return;
+    if (online) {
+      context.go('/login');
+      return;
+    }
     final repo = context.read<AuthRepository>();
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;

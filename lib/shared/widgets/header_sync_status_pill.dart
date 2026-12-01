@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../../core/sync/local_sync_notifier.dart';
 import '../../features/dashboard/presentation/widgets/dashboard_widgets.dart';
@@ -113,10 +113,20 @@ class _HeaderSyncStatusPillState extends State<HeaderSyncStatusPill>
     final cubit = context.read<SyncCubit>();
     if (_failed > 0) {
       await cubit.retryFailed();
+    } else if (_pending > 0) {
+      await cubit.flush();
+    } else {
       return;
     }
-    if (_pending > 0) {
-      await cubit.flush();
+    if (!mounted) return;
+    final after = cubit.state;
+    if (after is SyncComplete) {
+      final blocker = after.blocker;
+      if (blocker != null && after.pending > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(blocker)),
+        );
+      }
     }
   }
 

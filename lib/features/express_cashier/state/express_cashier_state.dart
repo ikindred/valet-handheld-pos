@@ -13,6 +13,7 @@ class ExpressCashierTransaction extends Equatable {
     this.checkOutAt = '',
     required this.createdAt,
     this.vrNo,
+    this.parkingType,
     this.serverTicketId,
     this.driverIn,
     this.driverOut,
@@ -31,6 +32,7 @@ class ExpressCashierTransaction extends Equatable {
       checkOutAt: ticket.checkOutAt ?? '',
       createdAt: ticket.createdAt,
       vrNo: ticket.vrNo,
+      parkingType: ticket.parkingType,
       serverTicketId: ticket.serverTicketId,
       driverIn: ticket.driverIn,
       driverOut: ticket.driverOut,
@@ -48,6 +50,7 @@ class ExpressCashierTransaction extends Equatable {
   final String checkOutAt;
   final String createdAt;
   final String? vrNo;
+  final String? parkingType;
   final String? serverTicketId;
   final String? driverIn;
   final String? driverOut;
@@ -64,6 +67,20 @@ class ExpressCashierTransaction extends Equatable {
   bool get hasServerId => serverTicketId?.trim().isNotEmpty == true;
 
   bool get canVoid => !isVoided;
+
+  /// Amount adjust for active express rows not yet included in close cash.
+  bool get canAdjustAmount => !isVoided && !includedInCloseCash;
+
+  /// Combined parking type + VR for list/detail display (e.g. `EP-12345`).
+  String get displayVrLabel {
+    final vr = vrNo?.trim() ?? '';
+    if (vr.isEmpty) return '—';
+    final type = parkingType?.trim() ?? '';
+    if (type.isEmpty) return vr;
+    return '$type-$vr';
+  }
+
+  bool get hasVrNo => vrNo?.trim().isNotEmpty == true;
 
   /// Sale time for ordering (works for offline-created and server-synced rows).
   DateTime get saleInstant {
@@ -108,6 +125,7 @@ class ExpressCashierTransaction extends Equatable {
         checkOutAt,
         createdAt,
         vrNo,
+        parkingType,
         serverTicketId,
         driverIn,
         driverOut,

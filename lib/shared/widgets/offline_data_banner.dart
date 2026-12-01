@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 /// Tier 2 offline / server-error banner (Reports **Transactions** tab, Cash **Transactions** tab).
 abstract final class OfflineDataBannerTokens {

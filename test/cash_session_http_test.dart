@@ -16,6 +16,16 @@ void main() {
     );
   });
 
+  test('detects already-closed cash session from 404', () {
+    expect(
+      isCashSessionAlreadyClosedResponse(
+        404,
+        {'message': 'No active shift found'},
+      ),
+      isTrue,
+    );
+  });
+
   test('does not treat unrelated 400 as already open', () {
     expect(
       isCashSessionAlreadyOpenResponse(400, {'message': 'Invalid opening balance'}),

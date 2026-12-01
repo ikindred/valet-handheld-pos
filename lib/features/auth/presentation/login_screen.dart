@@ -1,10 +1,14 @@
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:internet_connection_checker_plus/internet_connection_checker_plus.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/connectivity/internet_reachability.dart';
 import '../../../core/storage/offline_mode_prefs.dart';
 import '../../../core/storage/prefs_keys.dart';
 import '../../../core/theme/app_theme.dart';
@@ -40,8 +44,25 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscure = true;
   bool _loading = false;
   String? _error;
+  bool _isOnline = true;
+  StreamSubscription<List<ConnectivityResult>>? _connSub;
 
   Future<({bool canLogin, String footerLine})>? _loginGateFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _connSub = Connectivity().onConnectivityChanged.listen((_) {
+      unawaited(_refreshOnline());
+    });
+    unawaited(_refreshOnline());
+  }
+
+  Future<void> _refreshOnline() async {
+    final online = await InternetReachability.hasInternet();
+    if (!mounted) return;
+    setState(() => _isOnline = online);
+  }
 
   @override
   void didChangeDependencies() {
@@ -55,6 +76,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _connSub?.cancel();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
     _emailFocus.dispose();
@@ -138,6 +160,16 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
       _loading = true;
     });
+    final online = await InternetReachability.hasInternet();
+    if (!mounted) return;
+    if (online) {
+      setState(() {
+        _error =
+            'Offline mode is only available without an internet connection.';
+        _loading = false;
+      });
+      return;
+    }
     final repo = context.read<AuthRepository>();
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
@@ -350,6 +382,8 @@ class _LoginScreenState extends State<LoginScreen> {
                               snap.connectionState == ConnectionState.done;
                           final canLogin = snap.data?.canLogin ?? false;
                           final loginEnabled = done && canLogin && !_loading;
+                          final offlineLoginEnabled =
+                              loginEnabled && !_isOnline;
                           final footer = snap.data?.footerLine ??
                               (done
                                   ? 'This device is not yet assigned to a branch and area.'
@@ -413,8 +447,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                       vertical: 6,
                                     ),
                                   ),
-                                  onPressed:
-                                      loginEnabled ? _offlineLogin : null,
+                                  onPressed: offlineLoginEnabled
+                                      ? _offlineLogin
+                                      : null,
                                   child: Text(
                                     'Offline Mode',
                                     style: _poppins(

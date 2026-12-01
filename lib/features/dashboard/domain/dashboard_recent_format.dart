@@ -1,5 +1,5 @@
-import 'package:intl/intl.dart';
-
+import '../../../core/time/philippine_time.dart';
+import '../../../core/formatting/peso_currency.dart';
 import '../../../data/local/db/app_database.dart';
 import 'ticket_parking_info.dart';
 
@@ -11,7 +11,9 @@ abstract final class DashboardRecentFormat {
     String? color,
     String? combinedBrand,
   }) {
-    final b = brand?.trim().isNotEmpty == true ? brand!.trim() : (combinedBrand?.trim() ?? '');
+    final b = brand?.trim().isNotEmpty == true
+        ? brand!.trim()
+        : (combinedBrand?.trim() ?? '');
     final c = color?.trim() ?? '';
     if (b.isEmpty && c.isEmpty) return '—';
     if (b.isEmpty) return c;
@@ -19,10 +21,8 @@ abstract final class DashboardRecentFormat {
     return '$b · $c';
   }
 
-  static String vehicleLineFromTicket(Ticket t) => vehicleLine(
-        combinedBrand: t.vehicleBrand,
-        color: t.vehicleColor,
-      );
+  static String vehicleLineFromTicket(Ticket t) =>
+      vehicleLine(combinedBrand: t.vehicleBrand, color: t.vehicleColor);
 
   static String slotSuffix({String? slot, String? parkingJson}) {
     var s = slot?.trim() ?? '';
@@ -34,16 +34,30 @@ abstract final class DashboardRecentFormat {
     return s.toLowerCase().startsWith('slot ') ? s : 'Slot $s';
   }
 
-  static String parkedSubline(DateTime timeLocal, {String? slot, String? parkingJson}) {
-    return 'In at ${DateFormat.jm().format(timeLocal)}';
+  static String parkedSubline(
+    DateTime timeLocal, {
+    String? slot,
+    String? parkingJson,
+  }) {
+    final time = 'In at ${PhilippineTime.formatMilitaryHm(timeLocal)}';
+    final parking = slotSuffix(slot: slot, parkingJson: parkingJson);
+    return parking == '—' ? time : '$time — $parking';
   }
 
   static String checkedOutSubline(
     DateTime inLocal,
-    DateTime outLocal,
-  ) {
-    final inPart = 'In at ${DateFormat.jm().format(inLocal)}';
-    final outPart = 'Out at ${DateFormat.jm().format(outLocal)}';
-    return '$inPart — $outPart';
+    DateTime? outLocal, {
+    double? cashTendered,
+    double? change,
+  }) {
+    final inPart = 'In at ${PhilippineTime.formatMilitaryHm(inLocal)}';
+    final outPart = outLocal == null
+        ? 'Out at —'
+        : 'Out at ${PhilippineTime.formatMilitaryHm(outLocal)}';
+    final payment = cashTendered == null
+        ? ''
+        : ' — Cash ${PesoCurrency.currency(decimalDigits: 2).format(cashTendered)}'
+              '${change == null ? '' : ' — Chg ${PesoCurrency.currency(decimalDigits: 2).format(change)}'}';
+    return '$inPart — $outPart$payment';
   }
 }

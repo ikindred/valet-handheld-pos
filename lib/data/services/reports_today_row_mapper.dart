@@ -42,10 +42,26 @@ abstract final class ReportsTodayRowMapper {
       out['parking'] = <String, dynamic>{'slot': slot};
     }
 
-    final timeIn = _resolveClockTime(json['time_in'] ?? json['timeIn']);
+    final parkingDate =
+        json['start_date'] ??
+        json['startDate'] ??
+        json['valet_date'] ??
+        json['valetDate'];
+    final checkoutDate =
+        json['checkout_timestamp'] ??
+        json['checkoutTimestamp'] ??
+        parkingDate;
+
+    final timeIn = _resolveClockTime(
+      json['time_in'] ?? json['timeIn'],
+      dateAnchor: parkingDate,
+    );
     if (timeIn != null) out['time_in'] = timeIn;
 
-    final timeOut = _resolveClockTime(json['time_out'] ?? json['timeOut']);
+    final timeOut = _resolveClockTime(
+      json['time_out'] ?? json['timeOut'],
+      dateAnchor: checkoutDate,
+    );
     if (timeOut != null) out['time_out'] = timeOut;
 
     if (markExpress) {
@@ -63,8 +79,8 @@ abstract final class ReportsTodayRowMapper {
     return s.isEmpty ? null : s;
   }
 
-  /// Expands `08:00` / `10:30` to today's Manila wall ISO.
-  static String? _resolveClockTime(dynamic raw) {
+  /// Expands clock-only values only when the server supplies a calendar anchor.
+  static String? _resolveClockTime(dynamic raw, {dynamic dateAnchor}) {
     final text = _scalar(raw);
     if (text == null) return null;
     if (PhilippineTime.isApiInstant(text)) {
@@ -74,11 +90,29 @@ abstract final class ReportsTodayRowMapper {
     if (parts.length >= 2) {
       final h = int.tryParse(parts[0]) ?? 0;
       final min = int.tryParse(parts[1]) ?? 0;
-      final ph = PhilippineTime.now();
+      final ph = _anchorDate(dateAnchor);
+      if (ph == null) return text;
       return PhilippineTime.formatIso(
         DateTime(ph.year, ph.month, ph.day, h, min),
       );
     }
     return PhilippineTime.normalizeCheckInStorage(text);
+  }
+
+  static DateTime? _anchorDate(dynamic raw) {
+    if (raw == null || (raw is Map && raw.isEmpty)) return null;
+    if (raw is num) {
+      final value = raw.toInt();
+      final seconds = value.abs() >= 100000000000 ? value ~/ 1000 : value;
+      return PhilippineTime.fromUnixSeconds(seconds);
+    }
+    final text = raw.toString().trim();
+    if (text.isEmpty || RegExp(r'^\d{1,2}:\d{2}').hasMatch(text)) return null;
+    final unix = int.tryParse(text);
+    if (unix != null) {
+      final seconds = unix.abs() >= 100000000000 ? unix ~/ 1000 : unix;
+      return PhilippineTime.fromUnixSeconds(seconds);
+    }
+    return PhilippineTime.fromApiIso(text);
   }
 }

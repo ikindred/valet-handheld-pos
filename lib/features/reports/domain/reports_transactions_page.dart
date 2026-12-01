@@ -31,7 +31,10 @@ class ReportsTransactionsPage {
 
   bool get hasMore => page < totalPages;
 
-  factory ReportsTransactionsPage.fromJson(dynamic data) {
+  factory ReportsTransactionsPage.fromJson(
+    dynamic data, {
+    DateTime? clockDateAnchor,
+  }) {
     if (data is! Map) return empty;
     final m = Map<String, dynamic>.from(data);
     final rawRows = m['data'];
@@ -43,7 +46,11 @@ class ReportsTransactionsPage {
       totalPages: _int(m['totalPages'] ?? m['total_pages']),
       rows: [
         for (final e in list)
-          if (e is Map) ReportsTicketRowMapper.fromApi(Map<String, dynamic>.from(e)),
+          if (e is Map)
+            ReportsTicketRowMapper.fromApi(
+              Map<String, dynamic>.from(e),
+              clockDateAnchor: clockDateAnchor,
+            ),
       ],
     );
   }
@@ -56,7 +63,10 @@ class ReportsTransactionsPage {
 }
 
 abstract final class ReportsTicketRowMapper {
-  static ReportsTicketRow fromApi(Map<String, dynamic> json) {
+  static ReportsTicketRow fromApi(
+    Map<String, dynamic> json, {
+    DateTime? clockDateAnchor,
+  }) {
     final serverId = _str(json['id']);
     final ticketNumber = _str(json['ticket_number'] ?? json['ticketNumber']);
     final plate = _str(json['plate_number'] ?? json['plateNumber']);
@@ -66,10 +76,16 @@ abstract final class ReportsTicketRowMapper {
     final vehicle = _vehicleLine(vehicleRaw, color);
     final timeInRaw = _str(json['time_in'] ?? json['timeIn']);
     final timeOutRaw = _str(json['time_out'] ?? json['timeOut']);
-    final durationDisplay =
-        _str(json['duration_display'] ?? json['durationDisplay']);
-    final durationMinutes =
-        _int(json['duration_minutes'] ?? json['durationMinutes']);
+    final checkInDateAnchor = _dateAnchor(json) ?? clockDateAnchor;
+    final checkOutDateAnchor = _checkoutDateAnchor(json) ?? checkInDateAnchor;
+    final resolvedTimeIn = _timeWithDateAnchor(timeInRaw, checkInDateAnchor);
+    final resolvedTimeOut = _timeWithDateAnchor(timeOutRaw, checkOutDateAnchor);
+    final durationDisplay = _str(
+      json['duration_display'] ?? json['durationDisplay'],
+    );
+    final durationMinutes = _int(
+      json['duration_minutes'] ?? json['durationMinutes'],
+    );
     final slot = _str(json['slot']);
     final statusRaw = _str(json['status']).toLowerCase();
     final amount = _double(json['amount']);
@@ -94,9 +110,13 @@ abstract final class ReportsTicketRowMapper {
       plate: plate.isEmpty ? '—' : plate,
       vrNo: vrNo.isEmpty ? '—' : vrNo,
       vehicle: vehicle.isEmpty ? '—' : vehicle,
-      timeIn: _timeInAsToday(timeInRaw),
-      timeInDisplay: timeInRaw.isEmpty ? null : timeInRaw,
-      timeOut: timeOutRaw.isEmpty ? null : _timeInAsToday(timeOutRaw),
+      timeIn: resolvedTimeIn,
+      timeInDisplay: timeInRaw.isEmpty
+          ? null
+          : _isClockOnly(timeInRaw) && checkInDateAnchor != null
+          ? PhilippineTime.formatIso(resolvedTimeIn)
+          : timeInRaw,
+      timeOut: timeOutRaw.isEmpty ? null : resolvedTimeOut,
       duration: Duration(minutes: durationMinutes.clamp(0, 1 << 20)),
       durationDisplay: durationDisplay.isEmpty ? null : durationDisplay,
       slot: slot.isEmpty ? '—' : slot,
@@ -105,7 +125,8 @@ abstract final class ReportsTicketRowMapper {
       cashTendered: cashTendered,
       hasPendingVoid: false,
       isVoided:
-          VoidAuditInfo.isVoidStatus(statusRaw) || voidAudit?.isPopulated == true,
+          VoidAuditInfo.isVoidStatus(statusRaw) ||
+          voidAudit?.isPopulated == true,
       cashierId: cashierIdRaw.isEmpty ? null : cashierIdRaw,
       valetTypeLabel: valetTypeLabel,
       includedInCloseCash: includedInCloseCash,
@@ -120,25 +141,73 @@ abstract final class ReportsTicketRowMapper {
     return '$vehicle · $color';
   }
 
-  static DateTime _timeInAsToday(String raw) {
-    final t = raw.trim();
-    if (t.isEmpty) return DateTime.now();
-    final parts = t.split(':');
-    if (parts.length >= 2) {
-      final h = int.tryParse(parts[0]) ?? 0;
-      final min = int.tryParse(parts[1]) ?? 0;
-      final ph = PhilippineTime.now();
-      return DateTime(ph.year, ph.month, ph.day, h, min);
-    }
-    final parsed = DateTime.tryParse(t);
-    return parsed ?? DateTime.now();
+  static DateTime _timeInAsToday(String raw) =>
+      PhilippineTime.fromApiClock(raw);
+
+  static DateTime _timeWithDateAnchor(String raw, DateTime? anchor) {
+    final parsed = _timeInAsToday(raw);
+    if (anchor == null || !_isClockOnly(raw)) return parsed;
+    return DateTime(
+      anchor.year,
+      anchor.month,
+      anchor.day,
+      parsed.hour,
+      parsed.minute,
+      parsed.second,
+    );
   }
+
+  static DateTime? _dateAnchor(Map<String, dynamic> json) {
+    for (final key in const [
+      'start_date',
+      'startDate',
+      'valet_date',
+      'valetDate',
+      'transaction_date',
+      'transactionDate',
+      'created_at',
+      'createdAt',
+    ]) {
+      final parsed = _dateAnchorValue(json[key]);
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  static DateTime? _checkoutDateAnchor(Map<String, dynamic> json) {
+    for (final key in const ['checkout_timestamp', 'checkoutTimestamp']) {
+      final parsed = _dateAnchorValue(json[key]);
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  static DateTime? _dateAnchorValue(dynamic value) {
+    if (value == null || (value is Map && value.isEmpty)) return null;
+    if (value is num) return _dateFromUnix(value.toInt());
+    final raw = value.toString().trim();
+    if (raw.isEmpty || _isClockOnly(raw)) return null;
+    final unix = int.tryParse(raw);
+    if (unix != null) return _dateFromUnix(unix);
+    return PhilippineTime.fromApiIso(raw);
+  }
+
+  static DateTime _dateFromUnix(int value) {
+    final seconds = value.abs() >= 100000000000 ? value ~/ 1000 : value;
+    return PhilippineTime.fromUnixSeconds(seconds);
+  }
+
+  static bool _isClockOnly(String raw) => RegExp(
+    r'^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$',
+    caseSensitive: false,
+  ).hasMatch(raw.trim());
 
   static ReportsTicketRowStatus _statusFromApi(String raw) {
     return switch (raw) {
       'long_stay' || 'longstay' => ReportsTicketRowStatus.longStay,
-      'completed' || 'complete' || 'checked_out' =>
-        ReportsTicketRowStatus.checkedOut,
+      'completed' ||
+      'complete' ||
+      'checked_out' => ReportsTicketRowStatus.checkedOut,
       'lost' => ReportsTicketRowStatus.checkedOut,
       'void' || 'voided' => ReportsTicketRowStatus.checkedOut,
       'parked' => ReportsTicketRowStatus.parked,

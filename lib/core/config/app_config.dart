@@ -39,9 +39,13 @@ class AppConfig {
 
   static String get devSeedArea => (_env('DEV_SEED_AREA') ?? 'Area B').trim();
 
-  /// Debug-only UI and QA shortcuts (skip print, clear local data, dummy prefill).
+  /// Debug-only UI and QA shortcuts (clear local data, dummy prefill).
   /// Always off in release/profile — env cannot enable it.
   static bool get debugToolsEnabled => kDebugMode;
+
+  /// Lets an operator explicitly finish check-in or checkout without printing.
+  /// This action is intentionally available in every build mode.
+  static bool get skipReceiptPrintingEnabled => true;
 
   /// Pre-fill check-in / express-cashier fields for faster QA (debug builds only).
   /// On by default in debug; set `CHECK_IN_PREFILL=false` to disable.
@@ -111,8 +115,7 @@ class AppConfig {
   /// POST `/api/v1/cash-sessions/close-cash` (alias: legacy `/close`).
   static String get cashSessionsClose =>
       baseUrl +
-      (_env('API_CASH_SESSIONS_CLOSE') ??
-          '/api/v1/cash-sessions/close-cash');
+      (_env('API_CASH_SESSIONS_CLOSE') ?? '/api/v1/cash-sessions/close-cash');
 
   /// Legacy per-id shift URL (unused for close-cash; session resolved from Bearer token).
   static String shiftById(String shiftId) {
@@ -170,6 +173,20 @@ class AppConfig {
     final t = (_env('API_TRANSACTION_PATCH') ?? '').trim();
     if (t.isNotEmpty) return baseUrl + t.replaceAll('{id}', enc);
     return '$baseUrl/api/v1/transactions/$enc';
+  }
+
+  /// PATCH `/api/v1/transactions/{id}/amount` — adjust completed ticket amount.
+  static String transactionAmountAdjustUrl(String transactionId) {
+    final enc = Uri.encodeComponent(transactionId.trim());
+    final t = (_env('API_TRANSACTION_AMOUNT_ADJUST') ?? '').trim();
+    if (t.isNotEmpty) return baseUrl + t.replaceAll('{id}', enc);
+    return '$baseUrl/api/v1/transactions/$enc/amount';
+  }
+
+  /// PATCH `/api/v1/transactions/{id}/check-in-time`.
+  static String transactionCheckInTimeUrl(String transactionId) {
+    final enc = Uri.encodeComponent(transactionId.trim());
+    return '$baseUrl/api/v1/transactions/$enc/check-in-time';
   }
 
   /// GET `/api/v1/transactions/{id}/checkout-preview` (no body).
@@ -326,6 +343,5 @@ class AppConfig {
 
   /// GET shift-scoped dashboard KPIs + recent transactions.
   static String get dashboardSummary =>
-      baseUrl +
-      (_env('API_DASHBOARD_SUMMARY') ?? '/api/v1/dashboard/summary');
+      baseUrl + (_env('API_DASHBOARD_SUMMARY') ?? '/api/v1/dashboard/summary');
 }

@@ -1,6 +1,7 @@
 import '../../core/api/transaction_payment_fields.dart';
 import '../../core/api/void_audit_info.dart';
 import '../../core/formatting/valet_type_format.dart';
+import '../../core/time/philippine_time.dart';
 import '../../features/check_in/domain/vehicle_body_type.dart';
 import '../../features/dashboard/domain/dashboard_recent_format.dart';
 
@@ -20,10 +21,13 @@ class DashboardRecentRow {
   });
 
   final String ticketId;
+
   /// Badge label — plate number if available, else ticket number.
   final String plate;
+
   /// Actual plate number (empty string if unknown); shown in blue badge.
   final String plateNumber;
+
   /// Formatted ticket number (e.g. TKT-0123); shown in orange badge.
   final String ticketNumber;
   final String line1;
@@ -79,29 +83,23 @@ class DashboardSummary {
     }
     return DashboardSummary(
       shiftId: (body['shift_id'] ?? body['shiftId'] ?? '').toString(),
-      totalVehiclesIn: _intField(
-        body,
-        const ['total_vehicles_in', 'totalVehiclesIn'],
-        fallback: _intField(
-          body,
-          const ['parked_count', 'parkedCount'],
-        ),
-      ),
-      checkedOutTotal: _intField(
-        body,
-        const ['checked_out_total', 'checkedOutTotal'],
-      ),
-      activeSlots: _intField(
-        body,
-        const ['active_slots', 'activeSlots'],
-        fallback: _intField(body, const ['parked_count', 'parkedCount']),
-      ),
+      totalVehiclesIn: _intField(body, const [
+        'total_vehicles_in',
+        'totalVehiclesIn',
+      ], fallback: _intField(body, const ['parked_count', 'parkedCount'])),
+      checkedOutTotal: _intField(body, const [
+        'checked_out_total',
+        'checkedOutTotal',
+      ]),
+      activeSlots: _intField(body, const [
+        'active_slots',
+        'activeSlots',
+      ], fallback: _intField(body, const ['parked_count', 'parkedCount'])),
       remainingCount: _remainingCount(body),
-      totalSlots: _intField(
-        body,
-        const ['total_slots', 'totalSlots'],
-        fallback: kDefaultDashboardTotalSlots,
-      ),
+      totalSlots: _intField(body, const [
+        'total_slots',
+        'totalSlots',
+      ], fallback: kDefaultDashboardTotalSlots),
       recent: recent,
     );
   }
@@ -122,22 +120,19 @@ class DashboardSummary {
   }
 
   static int _remainingCount(Map<String, dynamic> body) {
-    final fromApi = _intField(
-      body,
-      const ['remaining_count', 'remainingCount'],
-      fallback: -1,
-    );
+    final fromApi = _intField(body, const [
+      'remaining_count',
+      'remainingCount',
+    ], fallback: -1);
     if (fromApi >= 0) return fromApi;
-    final total = _intField(
-      body,
-      const ['total_slots', 'totalSlots'],
-      fallback: kDefaultDashboardTotalSlots,
-    );
-    final occupied = _intField(
-      body,
-      const ['active_slots', 'activeSlots'],
-      fallback: _intField(body, const ['parked_count', 'parkedCount']),
-    );
+    final total = _intField(body, const [
+      'total_slots',
+      'totalSlots',
+    ], fallback: kDefaultDashboardTotalSlots);
+    final occupied = _intField(body, const [
+      'active_slots',
+      'activeSlots',
+    ], fallback: _intField(body, const ['parked_count', 'parkedCount']));
     return (total - occupied).clamp(0, total);
   }
 
@@ -207,8 +202,21 @@ class DashboardSummaryRecent {
       VoidAuditInfo.isVoidStatus(status) || voidAudit?.isPopulated == true;
 
   bool get isCheckedOutStatus {
-    final upper = status.toUpperCase();
-    return upper == 'COMPLETED' || upper == 'LOST';
+    final normalized = status.trim().toLowerCase();
+    return normalized == 'completed' ||
+        normalized == 'complete' ||
+        normalized == 'lost' ||
+        normalized == 'checked_out' ||
+        normalized == 'checked-out' ||
+        normalized == 'checkout' ||
+        normalized == 'check_out';
+  }
+
+  bool get includedInCloseCash {
+    final json = rawJson;
+    if (json == null) return false;
+    final raw = json['included_in_close_cash'] ?? json['includedInCloseCash'];
+    return raw == true || raw == 1 || raw == '1' || raw == 'true';
   }
 
   /// Normalized key for close-cash vehicle type cards (`sedan`, `suv`, …).
@@ -276,22 +284,30 @@ class DashboardSummaryRecent {
     String? color;
     if (vehicle != null) {
       brand = _str(vehicle['brand']);
+      final model = _str(vehicle['model']);
+      if (model != null) {
+        brand = brand == null ? model : '$brand $model';
+      }
       color = _str(vehicle['color']);
     }
     brand ??= _str(json['vehicle_brand'] ?? json['vehicleBrand']);
     color ??= _str(json['vehicle_color'] ?? json['vehicleColor']);
 
     // plate_number lives inside the vehicle object; fall back to top-level keys
-    final rawPlate = _str(vehicle?['plate_number']) ??
+    final rawPlate =
+        _str(vehicle?['plate_number']) ??
         _str(json['plate_number'] ?? json['plateNumber']);
 
     final parking = _asMap(json['parking']);
-    var slot = _str(json['parking_slot'] ?? json['parkingSlot'] ?? json['slot']);
+    var slot = _str(
+      json['parking_slot'] ?? json['parkingSlot'] ?? json['slot'],
+    );
     if ((slot == null || slot.isEmpty) && parking != null) {
       slot = _str(parking['slot']);
     }
 
-    final vrNo = _str(json['vr_no'] ?? json['vrNo']) ??
+    final vrNo =
+        _str(json['vr_no'] ?? json['vrNo']) ??
         (vehicle != null ? _str(vehicle['vr_no'] ?? vehicle['vrNo']) : null);
 
     final valetType = ValetTypeFormat.rawFromTransaction(json);
@@ -341,19 +357,25 @@ class DashboardSummaryRecent {
   }
 
   DashboardRecentRow toRecentRow() {
-    final actualPlate =
-        plateNumber.isNotEmpty && plateNumber != '—' ? plateNumber : '';
+    final actualPlate = plateNumber.isNotEmpty && plateNumber != '—'
+        ? plateNumber
+        : '';
     final badgePlate = actualPlate.isNotEmpty ? actualPlate : ticketNumber;
-    final upper = status.toUpperCase();
-    final completed = upper == 'COMPLETED' || upper == 'LOST';
+    final completed = isCheckedOutStatus;
     final line1 = DashboardRecentFormat.vehicleLine(
       brand: vehicleBrand,
       color: vehicleColor,
     );
 
     if (completed) {
-      final inn = DateTime.tryParse(timeIn ?? '') ?? DateTime.now();
-      final out = DateTime.tryParse(timeOut ?? '') ?? DateTime.now();
+      final inn =
+          PhilippineTime.tryFromApiClock(timeIn) ?? PhilippineTime.now();
+      final out = PhilippineTime.tryFromApiClock(timeOut);
+      final payment = TransactionPaymentFields.resolve(
+        json: rawJson,
+        amount: amount?.toDouble(),
+        cashTendered: cashTendered,
+      );
       return DashboardRecentRow(
         ticketId: id,
         plate: badgePlate,
@@ -361,24 +383,25 @@ class DashboardSummaryRecent {
         ticketNumber: ticketNumber,
         line1: line1,
         line2: DashboardRecentFormat.checkedOutSubline(
-          inn.toLocal(),
-          out.toLocal(),
+          inn,
+          out,
+          cashTendered: payment.cashTendered,
+          change: payment.change,
         ),
         isCheckedOut: true,
       );
     }
 
-    final inn = DateTime.tryParse(timeIn ?? timeOut ?? '') ?? DateTime.now();
+    final inn =
+        PhilippineTime.tryFromApiClock(timeIn ?? timeOut) ??
+        PhilippineTime.now();
     return DashboardRecentRow(
       ticketId: id,
       plate: badgePlate,
       plateNumber: actualPlate,
       ticketNumber: ticketNumber,
       line1: line1,
-      line2: DashboardRecentFormat.parkedSubline(
-        inn.toLocal(),
-        slot: parkingSlot,
-      ),
+      line2: DashboardRecentFormat.parkedSubline(inn, slot: parkingSlot),
       isCheckedOut: false,
     );
   }

@@ -53,6 +53,15 @@ enum ExpressVoidResult {
   queuedForSync,
 }
 
+/// Result of [TicketService.adjustExpressTicketAmount].
+enum ExpressAmountAdjustResult {
+  /// Amount updated on the server.
+  applied,
+
+  /// Local fee updated; `sync_queue` will PATCH amount when online.
+  queuedForSync,
+}
+
 Map<String, dynamic>? _asStringKeyedMap(dynamic data) {
   if (data is Map<String, dynamic>) return data;
   if (data is Map) return Map<String, dynamic>.from(data);
@@ -141,8 +150,8 @@ class TicketService {
     this._rateFetch,
     this._parkingLayout, {
     LocalSyncNotifier? localSyncNotifier,
-  })  : _paymentCalculator = TransactionPaymentCalculator(rates),
-        _localSyncNotifier = localSyncNotifier;
+  }) : _paymentCalculator = TransactionPaymentCalculator(rates),
+       _localSyncNotifier = localSyncNotifier;
 
   final AppDatabase _db;
   final Dio _dio;
@@ -172,14 +181,17 @@ class TicketService {
 
   /// Branch UUID from the device identity row (guaranteed to be a UUID).
   Future<String?> get _deviceBranchId async {
-    final identity = await (_db.select(_db.deviceIdentity)..limit(1))
-        .getSingleOrNull();
+    final identity = await (_db.select(
+      _db.deviceIdentity,
+    )..limit(1)).getSingleOrNull();
     final bid = identity?.branchId.trim() ?? '';
     return _validUuidOrNull(bid);
   }
 
-  /// Inserts a `status = draft` row (no sync queue) so the sequential id is known
-  /// before the guest completes check-in. [finalizeDraftTicket] or [deleteDraftTicket].
+  /// In-progress check-in draft; [purgeOrphanedDrafts] must not delete this id.
+  String? _activeDraftTicketId;
+
+  /// Reserves a draft row before the guest completes check-in.
   Future<String> createDraftTicket({
     required String shiftId,
     required String userId,
@@ -188,46 +200,113 @@ class TicketService {
     final bid = branchId.trim().isEmpty ? '_' : branchId.trim();
     final id = await generateTicketId(shiftId);
     final now = PhilippineTime.iso8601Now();
-    await _db
-        .into(_db.tickets)
-        .insert(
-          TicketsCompanion.insert(
-            id: id,
-            shiftId: shiftId,
-            userId: userId,
-            branchId: bid,
-            plateNumber: '',
-            vehicleBrand: '',
-            vehicleColor: '',
-            vehicleType: '',
-            cellphoneNumber: '',
-            damageMarkers: '[]',
-            personalBelongings: '[]',
-            checkInAt: now,
-            status: 'draft',
-            syncStatus: 'pending',
-            createdAt: now,
-          ),
-        );
+    _activeDraftTicketId = id;
+    try {
+      await _db
+          .into(_db.tickets)
+          .insert(
+            TicketsCompanion.insert(
+              id: id,
+              shiftId: shiftId,
+              userId: userId,
+              branchId: bid,
+              plateNumber: '',
+              vehicleBrand: '',
+              vehicleColor: '',
+              vehicleType: '',
+              cellphoneNumber: '',
+              damageMarkers: '[]',
+              personalBelongings: '[]',
+              checkInAt: now,
+              status: 'draft',
+              syncStatus: 'pending',
+              createdAt: now,
+            ),
+          );
+    } catch (_) {
+      if (_activeDraftTicketId == id) _activeDraftTicketId = null;
+      rethrow;
+    }
     return id;
+  }
+
+  /// Re-inserts a draft when cubit still holds [ticketId] but Drift does not.
+  Future<void> ensureDraftTicketRow({
+    required String ticketId,
+    required String shiftId,
+    required String userId,
+    required String branchId,
+  }) async {
+    final tid = ticketId.trim();
+    if (tid.isEmpty) return;
+    final existing = await ticketById(tid);
+    if (existing != null) {
+      if (existing.status == 'draft') _activeDraftTicketId = tid;
+      return;
+    }
+    final bid = branchId.trim().isEmpty ? '_' : branchId.trim();
+    final now = PhilippineTime.iso8601Now();
+    _activeDraftTicketId = tid;
+    try {
+      await _db
+          .into(_db.tickets)
+          .insert(
+            TicketsCompanion.insert(
+              id: tid,
+              shiftId: shiftId,
+              userId: userId,
+              branchId: bid,
+              plateNumber: '',
+              vehicleBrand: '',
+              vehicleColor: '',
+              vehicleType: '',
+              cellphoneNumber: '',
+              damageMarkers: '[]',
+              personalBelongings: '[]',
+              checkInAt: now,
+              status: 'draft',
+              syncStatus: 'pending',
+              createdAt: now,
+            ),
+          );
+    } catch (_) {
+      if (_activeDraftTicketId == tid) _activeDraftTicketId = null;
+      rethrow;
+    }
   }
 
   /// Removes a draft row created by [createDraftTicket] (e.g. cancel check-in).
   Future<void> deleteDraftTicket(String ticketId) async {
     final t = ticketId.trim();
     if (t.isEmpty) return;
-    final row = await ticketById(t);
-    if (row == null || row.status != 'draft') return;
-    await (_db.delete(_db.tickets)..where((r) => r.id.equals(t))).go();
+    try {
+      final row = await ticketById(t);
+      if (row != null && row.status == 'draft') {
+        await (_db.delete(_db.tickets)..where((r) => r.id.equals(t))).go();
+      }
+    } finally {
+      if (_activeDraftTicketId == t) _activeDraftTicketId = null;
+    }
   }
 
-  /// Hard-delete all `draft` rows for [shiftId]. No sync queue (same as [deleteDraftTicket]).
+  /// Hard-delete orphan `draft` rows for [shiftId]. Skips the active check-in draft.
   Future<void> purgeOrphanedDrafts(String shiftId) async {
     final sid = shiftId.trim();
     if (sid.isEmpty) return;
-    await (_db.delete(
-      _db.tickets,
-    )..where((t) => t.shiftId.equals(sid) & t.status.equals('draft'))).go();
+    final except = _activeDraftTicketId?.trim() ?? '';
+    if (except.isEmpty) {
+      await (_db.delete(
+        _db.tickets,
+      )..where((t) => t.shiftId.equals(sid) & t.status.equals('draft'))).go();
+      return;
+    }
+    await (_db.delete(_db.tickets)..where(
+          (t) =>
+              t.shiftId.equals(sid) &
+              t.status.equals('draft') &
+              t.id.equals(except).not(),
+        ))
+        .go();
   }
 
   /// Promotes a draft row to `active` and enqueues sync (same as [createTicket]).
@@ -269,6 +348,9 @@ class TicketService {
       );
     });
 
+    if (_activeDraftTicketId == ticketId.trim()) {
+      _activeDraftTicketId = null;
+    }
     return (_db.select(
       _db.tickets,
     )..where((t) => t.id.equals(ticketId.trim()))).getSingle();
@@ -373,6 +455,7 @@ class TicketService {
     required String damageMarkersJson,
     required String personalBelongingsJson,
     required String vrNo,
+    required DateTime checkInAt,
     String? driverIn,
     String? driverOut,
     String? customerName,
@@ -395,7 +478,7 @@ class TicketService {
     }
     await ensureVrNoAvailable(vr, excludeTicketId: tid);
     final bid = branchId.trim().isEmpty ? '_' : branchId.trim();
-    final now = PhilippineTime.iso8601Now();
+    final now = PhilippineTime.formatIso(checkInAt);
     final metaDriverOut = _encodeCheckoutMetaDriverOut(
       customerName: customerName,
       valetType: valetType,
@@ -419,7 +502,9 @@ class TicketService {
         cellphoneNumber: Value(cellphoneNumber),
         damageMarkers: Value(damageMarkersJson),
         personalBelongings: Value(personalBelongingsJson),
-        signaturePng: Value(signaturePath),
+        signaturePng: Value(
+          signaturePath.trim().isEmpty ? null : signaturePath,
+        ),
         checkInAt: Value(now),
         status: const Value('active'),
         syncStatus: const Value('pending'),
@@ -430,6 +515,7 @@ class TicketService {
         vrNo: Value(vr),
       ),
     );
+    if (_activeDraftTicketId == tid) _activeDraftTicketId = null;
 
     if (slotUuid.isNotEmpty) {
       final layoutBranchId = _validUuidOrNull(bid) ?? await _deviceBranchId;
@@ -457,6 +543,7 @@ class TicketService {
     required String vrNo,
     String? driverIn,
     String? driverOut,
+    String? parkingType,
   }) async {
     final tid = ticketId.trim();
     if (tid.isEmpty) {
@@ -472,9 +559,12 @@ class TicketService {
     if (vr.isEmpty) {
       throw StateError('VR number is required');
     }
+    final parking = normalizeParkingTypeForStorage(parkingType);
     await ensureVrNoAvailable(vr);
 
-    await _db.into(_db.tickets).insert(
+    await _db
+        .into(_db.tickets)
+        .insert(
           TicketsCompanion.insert(
             id: tid,
             shiftId: shiftId,
@@ -495,13 +585,15 @@ class TicketService {
             createdAt: now,
             isExpressCashier: const Value(true),
             vrNo: Value(vr),
+            parkingType: Value(parking),
             driverIn: Value(_normalizedDriverName(driverIn)),
             driverOut: Value(_normalizedDriverName(driverOut)),
           ),
         );
 
-    return (_db.select(_db.tickets)..where((t) => t.id.equals(tid)))
-        .getSingle();
+    return (_db.select(
+      _db.tickets,
+    )..where((t) => t.id.equals(tid))).getSingle();
   }
 
   /// Removes a failed express save that never reached the server (validation).
@@ -509,9 +601,7 @@ class TicketService {
     final tid = ticketId.trim();
     if (tid.isEmpty) return;
     final row = await ticketById(tid);
-    if (row == null ||
-        !row.isExpressCashier ||
-        row.syncStatus != 'pending') {
+    if (row == null || !row.isExpressCashier || row.syncStatus != 'pending') {
       return;
     }
     await (_db.delete(_db.tickets)..where((t) => t.id.equals(tid))).go();
@@ -520,7 +610,14 @@ class TicketService {
 
   /// Express cashier tickets for [shiftId], newest first (includes voided).
   ///
-  /// Limited to **today (PH)** so the list matches web admin date filters.
+  /// Includes:
+  /// - **today (PH)** express rows for the shift (synced or not)
+  /// - **unsynced** (`pending` / `failed`) express rows for the shift (any day)
+  /// - unsynced express rows for [userId] on other shifts (overnight offline)
+  ///
+  /// When the shift has no matching rows, falls back to today's express for
+  /// [userId] (any shift). Manual sync still uploads all pending queue rows
+  /// regardless of whether they appear here.
   Future<List<Ticket>> expressTicketsForShift(
     String shiftId, {
     String? userId,
@@ -530,39 +627,73 @@ class TicketService {
     final end = DateTime(ph.year, ph.month, ph.day + 1).toIso8601String();
 
     final sid = shiftId.trim();
-    final shiftRows = await (_db.select(_db.tickets)
-          ..where(
-            (t) =>
-                t.shiftId.equals(sid) &
-                t.isExpressCashier.equals(true) &
-                t.checkInAt.isBiggerOrEqualValue(start) &
-                t.checkInAt.isSmallerThanValue(end),
-          )
-          ..orderBy([
-            (t) => OrderingTerm.desc(t.checkOutAt),
-            (t) => OrderingTerm.desc(t.checkInAt),
-            (t) => OrderingTerm.desc(t.id),
-          ]))
-        .get();
-    if (shiftRows.isNotEmpty) return shiftRows;
-
     final uid = userId?.trim() ?? '';
-    if (uid.isEmpty) return shiftRows;
 
-    return (_db.select(_db.tickets)
-          ..where(
-            (t) =>
-                t.userId.equals(uid) &
-                t.isExpressCashier.equals(true) &
-                t.checkInAt.isBiggerOrEqualValue(start) &
-                t.checkInAt.isSmallerThanValue(end),
-          )
-          ..orderBy([
-            (t) => OrderingTerm.desc(t.checkOutAt),
-            (t) => OrderingTerm.desc(t.checkInAt),
-            (t) => OrderingTerm.desc(t.id),
-          ]))
-        .get();
+    Expression<bool> isToday($TicketsTable t) =>
+        t.checkInAt.isBiggerOrEqualValue(start) &
+        t.checkInAt.isSmallerThanValue(end);
+
+    Expression<bool> isUnsynced($TicketsTable t) =>
+        t.syncStatus.isIn(const ['pending', 'failed']);
+
+    final shiftRows =
+        await (_db.select(_db.tickets)
+              ..where(
+                (t) =>
+                    t.shiftId.equals(sid) &
+                    t.isExpressCashier.equals(true) &
+                    (isToday(t) | isUnsynced(t)),
+              )
+              ..orderBy([
+                (t) => OrderingTerm.desc(t.checkOutAt),
+                (t) => OrderingTerm.desc(t.checkInAt),
+                (t) => OrderingTerm.desc(t.id),
+              ]))
+            .get();
+
+    final byId = <String, Ticket>{for (final row in shiftRows) row.id: row};
+
+    if (uid.isNotEmpty) {
+      final userUnsyncedOtherShift =
+          await (_db.select(_db.tickets)..where(
+                (t) =>
+                    t.userId.equals(uid) &
+                    t.isExpressCashier.equals(true) &
+                    isUnsynced(t) &
+                    t.shiftId.equals(sid).not(),
+              ))
+              .get();
+      for (final row in userUnsyncedOtherShift) {
+        byId.putIfAbsent(row.id, () => row);
+      }
+    }
+
+    if (byId.isEmpty) {
+      if (uid.isEmpty) return const [];
+      return (_db.select(_db.tickets)
+            ..where(
+              (t) =>
+                  t.userId.equals(uid) &
+                  t.isExpressCashier.equals(true) &
+                  isToday(t),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.checkOutAt),
+              (t) => OrderingTerm.desc(t.checkInAt),
+              (t) => OrderingTerm.desc(t.id),
+            ]))
+          .get();
+    }
+
+    final merged = byId.values.toList()
+      ..sort((a, b) {
+        final co = (b.checkOutAt ?? '').compareTo(a.checkOutAt ?? '');
+        if (co != 0) return co;
+        final ci = b.checkInAt.compareTo(a.checkInAt);
+        if (ci != 0) return ci;
+        return b.id.compareTo(a.id);
+      });
+    return merged;
   }
 
   /// Syncs today's express rows scoped strictly to the current PH day.
@@ -607,21 +738,20 @@ class TicketService {
     final driftCount = (await expressTicketsForShift(
       shiftId,
       userId: userId,
-    ))
-        .length;
+    )).length;
     final serverTotal = today?.totalTransactions;
     ValetLog.debug(
       'TicketService.syncExpressTransactionsForToday',
       'today-only cached $cached express row(s) for shift=$shiftId; '
-      'drift=$driftCount'
-      '${serverTotal != null ? '; server total_transactions=$serverTotal' : ''}',
+          'drift=$driftCount'
+          '${serverTotal != null ? '; server total_transactions=$serverTotal' : ''}',
     );
     if ((serverTotal ?? 0) > 0 && driftCount == 0) {
       ValetLog.debug(
         'TicketService.syncExpressTransactionsForToday',
         'server total_transactions=$serverTotal but no today rows returned — '
-        'reports/transactions may not be date-scoped server-side, or the sale '
-        'is only saved locally on another device',
+            'reports/transactions may not be date-scoped server-side, or the sale '
+            'is only saved locally on another device',
       );
     }
   }
@@ -662,6 +792,7 @@ class TicketService {
         expressOnly: expressOnly,
         standardOnly: standardOnly,
         trustServerDateScope: true,
+        skipClosedHistory: true,
       );
       if (cached > 0) {
         ValetLog.debug(
@@ -707,8 +838,7 @@ class TicketService {
       }
 
       final cacheRows = [
-        for (final row in rows)
-          ReportsRowCacheMapper.fromReportsRow(row),
+        for (final row in rows) ReportsRowCacheMapper.fromReportsRow(row),
       ];
       final cached = await cacheTransactionsFromServerJsonList(
         rows: cacheRows,
@@ -716,6 +846,7 @@ class TicketService {
         expressOnly: expressOnly,
         standardOnly: standardOnly,
         trustServerDateScope: true,
+        skipClosedHistory: true,
       );
       if (cached > 0) {
         ValetLog.debug(
@@ -748,65 +879,67 @@ class TicketService {
     );
     final sid = serverShiftId?.trim() ?? '';
 
-    final attempts = <({String label, Future<List<ReportsTicketRow>> Function() run})>[
-      if (todayOnly) ...[
-        (
-          label: 'date=[$today,$tomorrow)',
-          run: () => _transactionsApi.fetchAllReportsTransactions(
-            token: token,
-            dateFrom: today,
-            dateTo: tomorrow,
-          ),
-        ),
-        if (sid.isNotEmpty)
-          (
-            label: 'shift_id=$sid date=[$today,$tomorrow)',
-            run: () => _transactionsApi.fetchAllReportsTransactions(
-              token: token,
-              shiftId: sid,
-              dateFrom: today,
-              dateTo: tomorrow,
+    final attempts =
+        <({String label, Future<List<ReportsTicketRow>> Function() run})>[
+          if (todayOnly) ...[
+            if (sid.isNotEmpty)
+              (
+                label: 'shift_id=$sid date=[$today,$tomorrow)',
+                run: () => _transactionsApi.fetchAllReportsTransactions(
+                  token: token,
+                  shiftId: sid,
+                  dateFrom: today,
+                  dateTo: tomorrow,
+                ),
+              ),
+            (
+              label: 'date=[$today,$tomorrow)',
+              run: () => _transactionsApi.fetchAllReportsTransactions(
+                token: token,
+                dateFrom: today,
+                dateTo: tomorrow,
+              ),
             ),
-          ),
-      ] else ...[
-        (
-          label: 'shift-scoped (no date)',
-          run: () => _transactionsApi.fetchAllReportsTransactions(token: token),
-        ),
-        if (sid.isNotEmpty)
-          (
-            label: 'shift_id=$sid',
-            run: () => _transactionsApi.fetchAllReportsTransactions(
-              token: token,
-              shiftId: sid,
+          ] else ...[
+            (
+              label: 'shift-scoped (no date)',
+              run: () =>
+                  _transactionsApi.fetchAllReportsTransactions(token: token),
             ),
-          ),
-        (
-          label: 'date=$today',
-          run: () => _transactionsApi.fetchAllReportsTransactions(
-            token: token,
-            dateFrom: today,
-            dateTo: today,
-          ),
-        ),
-        (
-          label: 'date=$today status=completed',
-          run: () => _transactionsApi.fetchAllReportsTransactions(
-            token: token,
-            dateFrom: today,
-            dateTo: today,
-            status: 'completed',
-          ),
-        ),
-        (
-          label: 'status=completed',
-          run: () => _transactionsApi.fetchAllReportsTransactions(
-            token: token,
-            status: 'completed',
-          ),
-        ),
-      ],
-    ];
+            if (sid.isNotEmpty)
+              (
+                label: 'shift_id=$sid',
+                run: () => _transactionsApi.fetchAllReportsTransactions(
+                  token: token,
+                  shiftId: sid,
+                ),
+              ),
+            (
+              label: 'date=$today',
+              run: () => _transactionsApi.fetchAllReportsTransactions(
+                token: token,
+                dateFrom: today,
+                dateTo: today,
+              ),
+            ),
+            (
+              label: 'date=$today status=completed',
+              run: () => _transactionsApi.fetchAllReportsTransactions(
+                token: token,
+                dateFrom: today,
+                dateTo: today,
+                status: 'completed',
+              ),
+            ),
+            (
+              label: 'status=completed',
+              run: () => _transactionsApi.fetchAllReportsTransactions(
+                token: token,
+                status: 'completed',
+              ),
+            ),
+          ],
+        ];
 
     for (final attempt in attempts) {
       final rows = await attempt.run();
@@ -840,6 +973,7 @@ class TicketService {
       expressOnly: expressOnly,
       standardOnly: standardOnly,
       trustServerDateScope: true,
+      skipClosedHistory: standardOnly,
     );
     if (cached > 0) {
       ValetLog.debug(
@@ -877,6 +1011,7 @@ class TicketService {
         expressOnly: expressOnly,
         standardOnly: standardOnly,
         trustServerDateScope: true,
+        skipClosedHistory: standardOnly,
       );
       if (cached > 0) {
         ValetLog.debug(
@@ -903,10 +1038,26 @@ class TicketService {
     bool expressOnly = false,
     bool standardOnly = false,
     bool trustServerDateScope = false,
+    bool skipClosedHistory = false,
   }) async {
     if (rows.isEmpty) return 0;
+    DateTime? shiftOpenedAt;
+    if (skipClosedHistory) {
+      final shift = await (_db.select(_db.shifts)
+            ..where((s) => s.id.equals(shiftId))
+            ..limit(1))
+          .getSingleOrNull();
+      final raw = shift?.openedAt.trim() ?? '';
+      if (raw.isNotEmpty) shiftOpenedAt = PhilippineTime.fromApiIso(raw);
+    }
     var cached = 0;
     for (final row in rows) {
+      if (_isIncludedInCloseCash(row)) continue;
+      if (skipClosedHistory &&
+          shiftOpenedAt != null &&
+          _isTerminalBefore(row, shiftOpenedAt)) {
+        continue;
+      }
       final isExpress = _isExpressServerTransactionJson(row);
       if (expressOnly && !isExpress) continue;
       if (standardOnly && isExpress) continue;
@@ -927,9 +1078,6 @@ class TicketService {
         );
       }
     }
-    if (cached > 0) {
-      _notifyLocalSyncQueueChanged();
-    }
     return cached;
   }
 
@@ -944,6 +1092,7 @@ class TicketService {
       shiftId: shiftId,
       standardOnly: standardOnly,
       expressOnly: !standardOnly,
+      skipClosedHistory: standardOnly,
     );
   }
 
@@ -982,11 +1131,11 @@ class TicketService {
     if (serverId.isNotEmpty && await InternetReachability.hasInternet()) {
       try {
         await requestTicketVoid(serverTicketId: serverId, reason: reason);
-        await _markVoidQueuesSyncedForTicket(tid);
+        await _markVoidFullySettled(tid);
         return ExpressVoidResult.applied;
       } on TransactionsApiException catch (e) {
         if (e.statusCode == 409) {
-          await _markVoidQueuesSyncedForTicket(tid);
+          await _markVoidFullySettled(tid);
           return ExpressVoidResult.applied;
         }
         rethrow;
@@ -1024,31 +1173,28 @@ class TicketService {
   ) async {
     final tid = localTicketId.trim();
     if (tid.isEmpty) return;
-    final hasPendingVoidQueue = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.operation.equals('void') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final hasPendingVoidQueue =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.operation.equals('void') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     if (hasPendingVoidQueue.isNotEmpty) return;
 
     final sid = serverTicketId?.trim() ?? '';
-    if (sid.isEmpty &&
-        !await InternetReachability.hasInternet()) {
-      await enqueueTicketVoid(
-        localTicketId: tid,
-        reason: reason,
-      );
+    if (sid.isEmpty && !await InternetReachability.hasInternet()) {
+      await enqueueTicketVoid(localTicketId: tid, reason: reason);
       return;
     }
     if (sid.isNotEmpty && await InternetReachability.hasInternet()) {
       try {
         await requestTicketVoid(serverTicketId: sid, reason: reason);
-        await _markVoidQueuesSyncedForTicket(tid);
+        await _markVoidFullySettled(tid);
       } on TransactionsApiException catch (e) {
         if (e.statusCode == 409) {
-          await _markVoidQueuesSyncedForTicket(tid);
+          await _markVoidFullySettled(tid);
         } else {
           await enqueueTicketVoid(
             localTicketId: tid,
@@ -1100,6 +1246,31 @@ class TicketService {
         .write(const SyncQueueCompanion(syncStatus: Value('synced')));
   }
 
+  /// Clears pending void queue rows and refreshes ticket [syncStatus].
+  ///
+  /// Call only after the void is applied on the server, already-voided (409),
+  /// or intentionally local-only (never uploaded).
+  Future<void> markVoidFullySettled(String ticketId) =>
+      _markVoidFullySettled(ticketId);
+
+  Future<void> _markVoidFullySettled(String ticketId) async {
+    final tid = ticketId.trim();
+    if (tid.isEmpty) return;
+    await _markVoidQueuesSyncedForTicket(tid);
+    await _refreshTicketSyncStatus(tid);
+  }
+
+  Future<void> _refreshTicketSyncStatus(String ticketId) async {
+    final tid = ticketId.trim();
+    if (tid.isEmpty) return;
+    await (_db.update(_db.tickets)..where((t) => t.id.equals(tid))).write(
+      TicketsCompanion(
+        syncStatus: Value(await _resolvedSyncStatusForTicket(tid)),
+      ),
+    );
+    _notifyLocalSyncQueueChanged();
+  }
+
   Future<void> _markTicketVoidLocally(
     String localTicketId,
     String? reason,
@@ -1134,14 +1305,15 @@ class TicketService {
     if (tid.isEmpty) return;
     final sid = serverTicketId?.trim() ?? '';
 
-    final existing = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('void') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final existing =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('void') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     if (existing.isNotEmpty) return;
 
     final now = DateTime.now().toIso8601String();
@@ -1151,7 +1323,9 @@ class TicketService {
       if (sid.isNotEmpty) 'server_ticket_id': sid,
       if (reason?.trim().isNotEmpty == true) 'reason': reason!.trim(),
     });
-    await _db.into(_db.syncQueue).insert(
+    await _db
+        .into(_db.syncQueue)
+        .insert(
           SyncQueueCompanion.insert(
             id: _uuid.v4(),
             operation: 'void',
@@ -1176,14 +1350,15 @@ class TicketService {
         '';
     if (localId.isEmpty) return;
 
-    final row = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(localId) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('void') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final row =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(localId) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('void') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     if (row.isEmpty) return;
     await syncPendingVoidsBatch(row, token);
   }
@@ -1227,17 +1402,342 @@ class TicketService {
     _notifyLocalSyncQueueChanged();
   }
 
+  /// Updates local express ticket fee after a successful server amount adjust.
+  Future<void> updateExpressTicketAmount({
+    required String localTicketId,
+    required double amount,
+  }) async {
+    final tid = localTicketId.trim();
+    if (tid.isEmpty) throw StateError('Ticket id is required');
+    if (amount < 0) throw StateError('Amount must be 0 or greater');
+
+    final row = await ticketById(tid);
+    if (row == null) throw StateError('Ticket not found');
+    if (!row.isExpressCashier) {
+      throw StateError('Ticket is not an express cashier transaction');
+    }
+    if (row.status == 'void') {
+      throw StateError('Cannot adjust a voided ticket');
+    }
+    if (row.includedInCloseCash) {
+      throw StateError('Cannot adjust a ticket included in close cash');
+    }
+
+    await (_db.update(_db.tickets)..where((t) => t.id.equals(tid))).write(
+      TicketsCompanion(fee: Value(amount)),
+    );
+  }
+
+  /// Updates local fee immediately; PATCHes online when possible, else queues.
+  Future<ExpressAmountAdjustResult> adjustExpressTicketAmount({
+    required String localTicketId,
+    required double amount,
+    String? reason,
+  }) async {
+    final tid = localTicketId.trim();
+    if (tid.isEmpty) throw StateError('Ticket id is required');
+    if (amount < 0) throw StateError('Enter a valid amount.');
+
+    final local = await ticketById(tid);
+    if (local == null) throw StateError('Ticket not found.');
+    if (!local.isExpressCashier) {
+      throw StateError('Ticket is not an express cashier transaction.');
+    }
+    if (local.status == 'void') {
+      throw StateError('Cannot adjust a voided transaction.');
+    }
+    if (local.includedInCloseCash) {
+      throw StateError(
+        'This transaction is already included in close cash and cannot be adjusted.',
+      );
+    }
+
+    final currentAmount = local.fee ?? 0;
+    if ((currentAmount - amount).abs() < 0.001) {
+      throw StateError('Enter a different amount than the current one.');
+    }
+
+    await updateExpressTicketAmount(localTicketId: tid, amount: amount);
+
+    final remoteId = local.serverTicketId?.trim().isNotEmpty == true
+        ? local.serverTicketId!.trim()
+        : tid;
+    final online = await InternetReachability.hasInternet();
+    final token = await _activeBearer() ?? '';
+
+    if (online && token.isNotEmpty) {
+      try {
+        final response = await _transactionsApi.adjustTransactionAmount(
+          token: token,
+          ticketId: remoteId,
+          amount: amount,
+          reason: reason,
+        );
+        final amountRaw = response['amount'];
+        final updatedAmount = amountRaw is num
+            ? amountRaw.toDouble()
+            : double.tryParse('$amountRaw') ?? amount;
+        if ((updatedAmount - amount).abs() >= 0.001) {
+          await updateExpressTicketAmount(
+            localTicketId: tid,
+            amount: updatedAmount,
+          );
+        }
+        await _markAmountAdjustQueuesSyncedForTicket(tid);
+        return ExpressAmountAdjustResult.applied;
+      } on TransactionsApiException catch (e) {
+        if (e.statusCode != null &&
+            e.statusCode! >= 400 &&
+            e.statusCode! < 500 &&
+            e.statusCode != 408) {
+          // Permanent client error — revert local amount and surface.
+          await updateExpressTicketAmount(
+            localTicketId: tid,
+            amount: currentAmount,
+          );
+          rethrow;
+        }
+        await enqueueAmountAdjust(
+          localTicketId: tid,
+          serverTicketId: local.serverTicketId,
+          amount: amount,
+          reason: reason,
+        );
+        return ExpressAmountAdjustResult.queuedForSync;
+      } on DioException catch (e) {
+        if (!_isUncertainNetworkDio(e) &&
+            e.response?.statusCode != null &&
+            e.response!.statusCode! >= 400 &&
+            e.response!.statusCode! < 500) {
+          await updateExpressTicketAmount(
+            localTicketId: tid,
+            amount: currentAmount,
+          );
+          rethrow;
+        }
+        await enqueueAmountAdjust(
+          localTicketId: tid,
+          serverTicketId: local.serverTicketId,
+          amount: amount,
+          reason: reason,
+        );
+        return ExpressAmountAdjustResult.queuedForSync;
+      } catch (_) {
+        await enqueueAmountAdjust(
+          localTicketId: tid,
+          serverTicketId: local.serverTicketId,
+          amount: amount,
+          reason: reason,
+        );
+        return ExpressAmountAdjustResult.queuedForSync;
+      }
+    }
+
+    await enqueueAmountAdjust(
+      localTicketId: tid,
+      serverTicketId: local.serverTicketId,
+      amount: amount,
+      reason: reason,
+    );
+    return ExpressAmountAdjustResult.queuedForSync;
+  }
+
+  Future<void> enqueueAmountAdjust({
+    required String localTicketId,
+    String? serverTicketId,
+    required double amount,
+    String? reason,
+  }) async {
+    final tid = localTicketId.trim();
+    if (tid.isEmpty) return;
+
+    final sid = serverTicketId?.trim() ?? '';
+    final reasonText = reason?.trim();
+    final payload = jsonEncode(<String, dynamic>{
+      'local_ticket_id': tid,
+      'ticket_number': tid,
+      if (sid.isNotEmpty) 'server_ticket_id': sid,
+      'amount': amount,
+      if (reasonText != null && reasonText.isNotEmpty) 'reason': reasonText,
+    });
+
+    final existing =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('patch/amount') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
+    if (existing.isNotEmpty) {
+      await (_db.update(
+        _db.syncQueue,
+      )..where((q) => q.id.equals(existing.first.id))).write(
+        SyncQueueCompanion(
+          payload: Value(payload),
+          syncStatus: const Value('pending'),
+        ),
+      );
+      _notifyLocalSyncQueueChanged();
+      return;
+    }
+
+    final now = DateTime.now().toIso8601String();
+    await _db
+        .into(_db.syncQueue)
+        .insert(
+          SyncQueueCompanion.insert(
+            id: _uuid.v4(),
+            operation: 'patch/amount',
+            queueTableName: 'tickets',
+            recordId: tid,
+            payload: payload,
+            syncStatus: 'pending',
+            createdAt: now,
+          ),
+        );
+    _notifyLocalSyncQueueChanged();
+  }
+
+  Future<void> syncQueuedAmountAdjust(
+    Map<String, dynamic> body,
+    String token,
+  ) async {
+    final localId =
+        body['local_ticket_id']?.toString().trim() ??
+        body['ticket_number']?.toString().trim() ??
+        '';
+    final amountRaw = body['amount'];
+    final amount = amountRaw is num
+        ? amountRaw.toDouble()
+        : double.tryParse('$amountRaw') ?? -1;
+    if (amount < 0) {
+      throw StateError('Queued amount adjust missing amount');
+    }
+
+    var remoteId = body['server_ticket_id']?.toString().trim() ?? '';
+    if (remoteId.isEmpty && localId.isNotEmpty) {
+      remoteId = (await ticketById(localId))?.serverTicketId?.trim() ?? '';
+    }
+    if (remoteId.isEmpty) {
+      remoteId = body['ticket_number']?.toString().trim() ?? localId;
+    }
+    if (remoteId.isEmpty) {
+      throw StateError('Queued amount adjust missing ticket id');
+    }
+
+    final reason = body['reason']?.toString();
+    final response = await _transactionsApi.adjustTransactionAmount(
+      token: token,
+      ticketId: remoteId,
+      amount: amount,
+      reason: reason,
+    );
+
+    if (localId.isNotEmpty) {
+      final amountFromServer = response['amount'];
+      final updatedAmount = amountFromServer is num
+          ? amountFromServer.toDouble()
+          : double.tryParse('$amountFromServer') ?? amount;
+      await updateExpressTicketAmount(
+        localTicketId: localId,
+        amount: updatedAmount,
+      );
+    }
+  }
+
+  Future<void> enqueueCheckInTimePatch({
+    required String localTicketId,
+    required String serverTicketId,
+    required DateTime timeIn,
+  }) async {
+    final tid = localTicketId.trim();
+    final sid = serverTicketId.trim();
+    if (tid.isEmpty || sid.isEmpty) return;
+    final payload = jsonEncode(<String, dynamic>{
+      'local_ticket_id': tid,
+      'server_ticket_id': sid,
+      'time_in': PhilippineTime.wallTimeToApiIso(timeIn),
+    });
+    final existing =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('patch/check-in-time') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .getSingleOrNull();
+    if (existing != null) {
+      await (_db.update(
+        _db.syncQueue,
+      )..where((q) => q.id.equals(existing.id))).write(
+        SyncQueueCompanion(
+          payload: Value(payload),
+          syncStatus: const Value('pending'),
+        ),
+      );
+    } else {
+      await _db
+          .into(_db.syncQueue)
+          .insert(
+            SyncQueueCompanion.insert(
+              id: _uuid.v4(),
+              operation: 'patch/check-in-time',
+              queueTableName: 'tickets',
+              recordId: tid,
+              payload: payload,
+              syncStatus: 'pending',
+              createdAt: DateTime.now().toIso8601String(),
+            ),
+          );
+    }
+    _notifyLocalSyncQueueChanged();
+  }
+
+  Future<void> syncQueuedCheckInTimePatch(
+    Map<String, dynamic> body,
+    String token,
+  ) async {
+    final serverId = body['server_ticket_id']?.toString().trim() ?? '';
+    final rawTimeIn = body['time_in']?.toString().trim() ?? '';
+    if (serverId.isEmpty || rawTimeIn.isEmpty) {
+      throw StateError('Queued check-in time patch is incomplete');
+    }
+    await _transactionsApi.updateCheckInTime(
+      token: token,
+      transactionId: serverId,
+      timeIn: PhilippineTime.fromApiIso(rawTimeIn),
+    );
+  }
+
+  Future<void> _markAmountAdjustQueuesSyncedForTicket(String ticketId) async {
+    final tid = ticketId.trim();
+    if (tid.isEmpty) return;
+    await (_db.update(_db.syncQueue)..where(
+          (q) =>
+              q.recordId.equals(tid) &
+              q.queueTableName.equals('tickets') &
+              q.operation.equals('patch/amount') &
+              q.syncStatus.isIn(['pending', 'failed']),
+        ))
+        .write(const SyncQueueCompanion(syncStatus: Value('synced')));
+  }
+
   Future<bool> _hasUnsyncedQueueForTicket(String ticketId) async {
     final tid = ticketId.trim();
     if (tid.isEmpty) return false;
-    final row = await _db.customSelect(
-      '''
+    final row = await _db
+        .customSelect(
+          '''
 SELECT COUNT(*) AS c FROM sync_queue
 WHERE record_id = ? AND sync_status IN ('pending', 'failed')
 ''',
-      variables: [Variable.withString(tid)],
-      readsFrom: {_db.syncQueue},
-    ).getSingle();
+          variables: [Variable.withString(tid)],
+          readsFrom: {_db.syncQueue},
+        )
+        .getSingle();
     return ((row.data['c'] as num?)?.toInt() ?? 0) > 0;
   }
 
@@ -1274,14 +1774,15 @@ WHERE record_id = ? AND sync_status IN ('pending', 'failed')
   Future<bool> _hasPendingVoidUpload(String ticketId) async {
     final tid = ticketId.trim();
     if (tid.isEmpty) return false;
-    final rows = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('void') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final rows =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('void') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     return rows.isNotEmpty;
   }
 
@@ -1294,17 +1795,19 @@ WHERE record_id = ? AND sync_status IN ('pending', 'failed')
 
   /// True when the device has offline changes not yet reflected on the server.
   ///
-  /// **Standard valet:** void, plate edit, checkout (while server still checked-in).
-  /// **Express cashier:** void, or a completed sale still queued for upload (no check-in).
+  /// **Standard valet:** void upload, plate edit, checkout (while server still checked-in).
+  /// **Express cashier:** pending void upload, or a completed sale still queued.
+  /// Settled voids (`status == void` with no pending void queue) are not mutations.
   Future<bool> _localHasOfflineMutation(Ticket ticket) async {
-    if (ticket.status == 'void') return true;
     if (ticket.pendingVoidRequest) return true;
-    if (await _hasPendingPlatePatch(ticket.id)) return true;
     if (await _hasPendingVoidUpload(ticket.id)) return true;
+    if (await _hasPendingPlatePatch(ticket.id)) return true;
 
     if (ticket.isExpressCashier) {
-      if (ticket.syncStatus != 'synced') return true;
-      return await _hasUnsyncedQueueForTicket(ticket.id);
+      if (await _hasUnsyncedQueueForTicket(ticket.id)) return true;
+      // Pending with server id and no queue is an orphan to clear, not a
+      // real offline mutation — allow server-backed reconcile to mark synced.
+      return false;
     }
 
     // Standard valet — checkout upload pending while server may still show checked-in.
@@ -1346,8 +1849,9 @@ WHERE record_id = ? AND sync_status IN ('pending', 'failed')
     Ticket local,
     Map<String, dynamic> serverJson,
   ) {
-    final serverVoid =
-        VoidAuditInfo.isVoidStatus(serverJson['status']?.toString());
+    final serverVoid = VoidAuditInfo.isVoidStatus(
+      serverJson['status']?.toString(),
+    );
     if (local.status == 'void' && !serverVoid) return true;
     if (local.pendingVoidRequest && !serverVoid) return true;
     if (local.syncStatus != 'synced' && !serverVoid) return true;
@@ -1357,28 +1861,30 @@ WHERE record_id = ? AND sync_status IN ('pending', 'failed')
   Future<bool> _hasPendingCheckoutUpload(String ticketId) async {
     final tid = ticketId.trim();
     if (tid.isEmpty) return false;
-    final rows = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('checkout/finalize') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final rows =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('checkout/finalize') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     return rows.isNotEmpty;
   }
 
   Future<bool> _hasPendingPlatePatch(String ticketId) async {
     final tid = ticketId.trim();
     if (tid.isEmpty) return false;
-    final rows = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('patch/plate') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final rows =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('patch/plate') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     return rows.isNotEmpty;
   }
 
@@ -1395,8 +1901,9 @@ WHERE record_id = ? AND sync_status IN ('pending', 'failed')
   /// Reopens checkout uploads that were cleared locally while the server still
   /// shows the vehicle checked in (e.g. after check-in sync swallowed checkout).
   Future<int> reconcileStaleCheckoutUploads(String token) async {
-    final rows = await _db.customSelect(
-      '''
+    final rows = await _db
+        .customSelect(
+          '''
 SELECT DISTINCT t.id AS ticket_id
 FROM tickets t
 WHERE t.status IN ('completed', 'lost')
@@ -1405,8 +1912,9 @@ WHERE t.status IN ('completed', 'lost')
   AND t.server_ticket_id IS NOT NULL
   AND TRIM(t.server_ticket_id) != ''
 ''',
-      readsFrom: {_db.tickets, _db.syncQueue},
-    ).get();
+          readsFrom: {_db.tickets, _db.syncQueue},
+        )
+        .get();
 
     var reopened = 0;
     for (final row in rows) {
@@ -1422,15 +1930,16 @@ WHERE t.status IN ('completed', 'lost')
         );
         if (!_serverTransactionStillCheckedIn(txn)) continue;
 
-        final pendingCheckout = await (_db.select(_db.syncQueue)
-              ..where(
-                (q) =>
-                    q.recordId.equals(ticketId) &
-                    q.operation.equals('checkout/finalize') &
-                    q.syncStatus.isIn(['pending', 'failed']),
-              )
-              ..limit(1))
-            .getSingleOrNull();
+        final pendingCheckout =
+            await (_db.select(_db.syncQueue)
+                  ..where(
+                    (q) =>
+                        q.recordId.equals(ticketId) &
+                        q.operation.equals('checkout/finalize') &
+                        q.syncStatus.isIn(['pending', 'failed']),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
         if (pendingCheckout != null) {
           await (_db.update(_db.tickets)..where((t) => t.id.equals(ticketId)))
               .write(const TicketsCompanion(syncStatus: Value('pending')));
@@ -1438,20 +1947,21 @@ WHERE t.status IN ('completed', 'lost')
           continue;
         }
 
-        final syncedCheckout = await (_db.select(_db.syncQueue)
-              ..where(
-                (q) =>
-                    q.recordId.equals(ticketId) &
-                    q.operation.equals('checkout/finalize') &
-                    q.syncStatus.equals('synced'),
-              )
-              ..orderBy([(q) => OrderingTerm.desc(q.createdAt)])
-              ..limit(1))
-            .getSingleOrNull();
+        final syncedCheckout =
+            await (_db.select(_db.syncQueue)
+                  ..where(
+                    (q) =>
+                        q.recordId.equals(ticketId) &
+                        q.operation.equals('checkout/finalize') &
+                        q.syncStatus.equals('synced'),
+                  )
+                  ..orderBy([(q) => OrderingTerm.desc(q.createdAt)])
+                  ..limit(1))
+                .getSingleOrNull();
         if (syncedCheckout != null) {
-          await (_db.update(_db.syncQueue)
-                ..where((q) => q.id.equals(syncedCheckout.id)))
-              .write(
+          await (_db.update(
+            _db.syncQueue,
+          )..where((q) => q.id.equals(syncedCheckout.id))).write(
             const SyncQueueCompanion(
               syncStatus: Value('pending'),
               retryCount: Value(0),
@@ -1504,7 +2014,10 @@ WHERE t.status IN ('completed', 'lost')
 
   /// Reopens and uploads a single locally completed checkout when the server
   /// still shows the vehicle checked in.
-  Future<int> retryCheckoutUploadForTicket(String ticketId, String token) async {
+  Future<int> retryCheckoutUploadForTicket(
+    String ticketId,
+    String token,
+  ) async {
     final ticket = await ticketById(ticketId.trim());
     if (ticket == null) return 0;
     if (!await needsCheckoutServerUpload(ticket)) return 0;
@@ -1565,15 +2078,16 @@ WHERE t.status IN ('completed', 'lost')
       );
       if (!_serverTransactionStillCheckedIn(txn)) return 0;
 
-      final pendingCheckout = await (_db.select(_db.syncQueue)
-            ..where(
-              (q) =>
-                  q.recordId.equals(ticketId) &
-                  q.operation.equals('checkout/finalize') &
-                  q.syncStatus.isIn(['pending', 'failed']),
-            )
-            ..limit(1))
-          .getSingleOrNull();
+      final pendingCheckout =
+          await (_db.select(_db.syncQueue)
+                ..where(
+                  (q) =>
+                      q.recordId.equals(ticketId) &
+                      q.operation.equals('checkout/finalize') &
+                      q.syncStatus.isIn(['pending', 'failed']),
+                )
+                ..limit(1))
+              .getSingleOrNull();
       if (pendingCheckout != null) {
         await (_db.update(_db.tickets)..where((t) => t.id.equals(ticketId)))
             .write(const TicketsCompanion(syncStatus: Value('pending')));
@@ -1581,20 +2095,21 @@ WHERE t.status IN ('completed', 'lost')
         return 1;
       }
 
-      final syncedCheckout = await (_db.select(_db.syncQueue)
-            ..where(
-              (q) =>
-                  q.recordId.equals(ticketId) &
-                  q.operation.equals('checkout/finalize') &
-                  q.syncStatus.equals('synced'),
-            )
-            ..orderBy([(q) => OrderingTerm.desc(q.createdAt)])
-            ..limit(1))
-          .getSingleOrNull();
+      final syncedCheckout =
+          await (_db.select(_db.syncQueue)
+                ..where(
+                  (q) =>
+                      q.recordId.equals(ticketId) &
+                      q.operation.equals('checkout/finalize') &
+                      q.syncStatus.equals('synced'),
+                )
+                ..orderBy([(q) => OrderingTerm.desc(q.createdAt)])
+                ..limit(1))
+              .getSingleOrNull();
       if (syncedCheckout != null) {
-        await (_db.update(_db.syncQueue)
-              ..where((q) => q.id.equals(syncedCheckout.id)))
-            .write(
+        await (_db.update(
+          _db.syncQueue,
+        )..where((q) => q.id.equals(syncedCheckout.id))).write(
           const SyncQueueCompanion(
             syncStatus: Value('pending'),
             retryCount: Value(0),
@@ -1683,7 +2198,9 @@ WHERE t.status IN ('completed', 'lost')
       serverTicketId: ticket.serverTicketId,
       amount: amount,
       timeOut: PhilippineTime.apiIsoInstant(
-        PhilippineTime.wallComponentsToUtc(PhilippineTime.fromApiIso(checkOutAt)),
+        PhilippineTime.wallComponentsToUtc(
+          PhilippineTime.fromApiIso(checkOutAt),
+        ),
       ),
       isOvernight: ticket.isOvernight ?? false,
       ticketLost: ticket.ticketLost ?? false,
@@ -1724,17 +2241,20 @@ WHERE t.status IN ('completed', 'lost')
 
   /// Pending tickets with no outstanding `sync_queue` row (manual sync had nothing to send).
   Future<int> countOrphanPendingTickets() async {
-    final row = await _db.customSelect(
-      _orphanPendingTicketsSql,
-      readsFrom: {_db.tickets, _db.syncQueue},
-    ).getSingle();
+    final row = await _db
+        .customSelect(
+          _orphanPendingTicketsSql,
+          readsFrom: {_db.tickets, _db.syncQueue},
+        )
+        .getSingle();
     return (row.data['c'] as num?)?.toInt() ?? 0;
   }
 
   /// Re-enqueues orphan pending tickets so [SyncCubit.flush] can upload them.
   Future<int> reconcileOrphanPendingTickets() async {
-    final rows = await _db.customSelect(
-      '''
+    final rows = await _db
+        .customSelect(
+          '''
 SELECT t.id FROM tickets t
 WHERE t.sync_status = 'pending'
   AND t.status != 'draft'
@@ -1744,8 +2264,9 @@ WHERE t.sync_status = 'pending'
       AND q.sync_status IN ('pending', 'failed')
   )
 ''',
-      readsFrom: {_db.tickets, _db.syncQueue},
-    ).get();
+          readsFrom: {_db.tickets, _db.syncQueue},
+        )
+        .get();
 
     var enqueued = 0;
     for (final row in rows) {
@@ -1780,6 +2301,7 @@ WHERE t.sync_status = 'pending'
             vrNo: vr,
             driverIn: ticket.driverIn,
             driverOut: ticket.driverOut,
+            parkingType: ticket.parkingType,
           ),
         );
         enqueued++;
@@ -1794,15 +2316,12 @@ WHERE t.sync_status = 'pending'
       if (standardPayload == null) {
         ValetLog.warning(
           'TicketService.reconcileOrphanPendingTickets',
-          'skip standard ticketId=$tid — missing signature/slot/vr',
+          'skip standard ticketId=$tid — missing slot/vr',
         );
         continue;
       }
 
-      await enqueueCheckInSync(
-        localTicketId: tid,
-        payload: standardPayload,
-      );
+      await enqueueCheckInSync(localTicketId: tid, payload: standardPayload);
       enqueued++;
       ValetLog.debug(
         'TicketService.reconcileOrphanPendingTickets',
@@ -1826,14 +2345,20 @@ WHERE t.sync_status = 'pending'
   )
 ''';
 
-  /// Clears orphan `pending` active tickets that already have a server UUID and
+  /// Clears orphan `pending` tickets that already have a server UUID and
   /// no outstanding queue row (check-in reached the server; queue row was synced).
+  ///
+  /// Includes express cashier (`completed` at intake) so they do not stay
+  /// cloud-unsynced while later tickets sync online.
   Future<int> reconcileActiveServerBackedOrphans() async {
     final cleared = await _db.customUpdate(
       '''
 UPDATE tickets SET sync_status = 'synced'
 WHERE sync_status = 'pending'
-  AND status = 'active'
+  AND (
+    status = 'active'
+    OR (is_express_cashier = 1 AND status = 'completed')
+  )
   AND server_ticket_id IS NOT NULL
   AND TRIM(server_ticket_id) != ''
   AND id NOT IN (
@@ -1852,13 +2377,12 @@ WHERE sync_status = 'pending'
 
   /// Marks pending tickets `synced` only after GET confirms they exist on the server.
   Future<int> reconcilePendingServerBackedTickets(String token) async {
-    final rows = await (_db.select(_db.tickets)
-          ..where(
-            (t) =>
-                t.syncStatus.equals('pending') &
-                t.serverTicketId.isNotNull(),
-          ))
-        .get();
+    final rows =
+        await (_db.select(_db.tickets)..where(
+              (t) =>
+                  t.syncStatus.equals('pending') & t.serverTicketId.isNotNull(),
+            ))
+            .get();
 
     var verified = 0;
     for (final ticket in rows) {
@@ -1889,9 +2413,7 @@ WHERE sync_status = 'pending'
           }
         }
         await (_db.update(_db.tickets)..where((t) => t.id.equals(ticket.id)))
-            .write(
-          const TicketsCompanion(syncStatus: Value('synced')),
-        );
+            .write(const TicketsCompanion(syncStatus: Value('synced')));
         verified++;
       } catch (e, st) {
         ValetLog.error(
@@ -1933,7 +2455,8 @@ WHERE sync_status = 'pending'
     final ticket = await ticketById(localTicketId.trim());
     if (ticket == null) return false;
 
-    final serverId = serverIdOverride?.trim() ??
+    final serverId =
+        serverIdOverride?.trim() ??
         await resolveServerTransactionIdByVr(
           token: token,
           vrNo: ticket.vrNo ?? '',
@@ -2009,8 +2532,9 @@ WHERE sync_status = 'pending'
   }
 
   Future<List<Ticket>> _pendingTicketsNeedingReconcile() async {
-    final rows = await _db.customSelect(
-      '''
+    final rows = await _db
+        .customSelect(
+          '''
 SELECT DISTINCT t.id AS id FROM tickets t
 WHERE t.sync_status = 'pending'
    OR t.id IN (
@@ -2019,8 +2543,9 @@ WHERE t.sync_status = 'pending'
        AND q.sync_status IN ('pending', 'failed')
    )
 ''',
-      readsFrom: {_db.tickets, _db.syncQueue},
-    ).get();
+          readsFrom: {_db.tickets, _db.syncQueue},
+        )
+        .get();
 
     final out = <Ticket>[];
     for (final row in rows) {
@@ -2116,12 +2641,10 @@ WHERE t.sync_status = 'pending'
     return null;
   }
 
-  bool _serverRowMatchesLocalTicket(
-    Ticket local,
-    Map<String, dynamic> server,
-  ) {
+  bool _serverRowMatchesLocalTicket(Ticket local, Map<String, dynamic> server) {
     final localId = local.id.trim();
-    final serverTicket = server['ticket_number']?.toString().trim() ??
+    final serverTicket =
+        server['ticket_number']?.toString().trim() ??
         server['ticketNumber']?.toString().trim() ??
         '';
     if (localId.isNotEmpty && serverTicket == localId) return true;
@@ -2149,7 +2672,8 @@ WHERE t.sync_status = 'pending'
   }
 
   static String _plateFromTransactionJson(Map<String, dynamic> json) {
-    final top = json['plate_number']?.toString().trim() ??
+    final top =
+        json['plate_number']?.toString().trim() ??
         json['plateNumber']?.toString().trim();
     if (top != null && top.isNotEmpty) {
       return normalizePlateNumber(top).toUpperCase();
@@ -2157,7 +2681,8 @@ WHERE t.sync_status = 'pending'
     final vehicle = json['vehicle'];
     if (vehicle is Map) {
       final m = Map<String, dynamic>.from(vehicle);
-      final plate = m['plate_number']?.toString().trim() ??
+      final plate =
+          m['plate_number']?.toString().trim() ??
           m['plateNumber']?.toString().trim() ??
           '';
       if (plate.isNotEmpty) {
@@ -2198,8 +2723,9 @@ WHERE t.sync_status = 'pending'
         await _markLocalCheckoutFullySynced(ticket.id);
         return true;
       }
-      await (_db.update(_db.tickets)..where((t) => t.id.equals(ticket.id)))
-          .write(
+      await (_db.update(
+        _db.tickets,
+      )..where((t) => t.id.equals(ticket.id))).write(
         TicketsCompanion(
           syncStatus: Value(await _resolvedSyncStatusForTicket(ticket.id)),
         ),
@@ -2208,8 +2734,9 @@ WHERE t.sync_status = 'pending'
     }
 
     if (await _localHasOfflineMutation(ticket)) {
-      await (_db.update(_db.tickets)..where((t) => t.id.equals(ticket.id)))
-          .write(
+      await (_db.update(
+        _db.tickets,
+      )..where((t) => t.id.equals(ticket.id))).write(
         TicketsCompanion(
           syncStatus: Value(await _resolvedSyncStatusForTicket(ticket.id)),
         ),
@@ -2279,7 +2806,14 @@ WHERE t.sync_status = 'pending'
           voidRequested: ticket?.pendingVoidRequest ?? false,
           voidReason: ticket?.pendingVoidReason,
         );
-        entries.add(_BatchCheckInEntry(row: row, item: item, ticket: ticket));
+        entries.add(
+          _BatchCheckInEntry(
+            row: row,
+            item: item,
+            ticket: ticket,
+            timeIn: map['time_in']?.toString(),
+          ),
+        );
       } catch (e, st) {
         ValetLog.error(
           'TicketService.syncPendingCheckInsBatch',
@@ -2302,11 +2836,7 @@ WHERE t.sync_status = 'pending'
     final matchedQueueIds = <String>{};
 
     for (final result in batch.results) {
-      final entry = _matchBatchCheckInEntry(
-        entries,
-        result,
-        matchedQueueIds,
-      );
+      final entry = _matchBatchCheckInEntry(entries, result, matchedQueueIds);
       if (entry == null) {
         ValetLog.warning(
           'TicketService.syncPendingCheckInsBatch',
@@ -2318,10 +2848,17 @@ WHERE t.sync_status = 'pending'
       matchedQueueIds.add(entry.row.id);
 
       if (result.isSuccess) {
-        // Clear the queue row before resolving ticket sync_status — otherwise
-        // _resolvedSyncStatusForTicket still sees this pending check-in row.
+        final serverId = result.serverTransactionId?.trim() ?? '';
+        if (serverId.isEmpty) {
+          ValetLog.warning(
+            'TicketService.syncPendingCheckInsBatch',
+            'success without server_transaction_id queueId=${entry.row.id} '
+                'ticket=${result.ticketNumber} — leaving queue pending',
+          );
+          continue;
+        }
+        await _applyBatchCheckInSuccess(entry, result, token);
         await _markSyncQueueSyncedById(entry.row.id);
-        await _applyBatchCheckInSuccess(entry, result);
         synced++;
         continue;
       }
@@ -2407,11 +2944,7 @@ WHERE t.sync_status = 'pending'
     final matchedQueueIds = <String>{};
 
     for (final result in batch.results) {
-      final entry = _matchBatchCheckoutEntry(
-        entries,
-        result,
-        matchedQueueIds,
-      );
+      final entry = _matchBatchCheckoutEntry(entries, result, matchedQueueIds);
       if (entry == null) {
         ValetLog.warning(
           'TicketService.syncPendingCheckoutsBatch',
@@ -2482,21 +3015,14 @@ WHERE t.sync_status = 'pending'
             'no server record for localId=$localId — local void only',
           );
           await _markSyncQueueSyncedById(row.id);
+          if (localId.isNotEmpty) {
+            await _refreshTicketSyncStatus(localId);
+          }
           continue;
         }
 
-        if (localId.isNotEmpty) {
-          await updateServerTicketId(localId, serverId);
-        }
-
         final item = voidApiItem(id: serverId, voidReason: reason);
-        entries.add(
-          _BatchVoidEntry(
-            row: row,
-            item: item,
-            requestId: serverId,
-          ),
-        );
+        entries.add(_BatchVoidEntry(row: row, item: item, requestId: serverId));
       } catch (e, st) {
         ValetLog.error(
           'TicketService.syncPendingVoidsBatch',
@@ -2519,11 +3045,7 @@ WHERE t.sync_status = 'pending'
     final matchedQueueIds = <String>{};
 
     for (final result in batch.results) {
-      final entry = _matchBatchVoidEntry(
-        entries,
-        result,
-        matchedQueueIds,
-      );
+      final entry = _matchBatchVoidEntry(entries, result, matchedQueueIds);
       if (entry == null) {
         ValetLog.warning(
           'TicketService.syncPendingVoidsBatch',
@@ -2537,12 +3059,14 @@ WHERE t.sync_status = 'pending'
       if (result.isSuccess) {
         await _applyVoidBatchSuccess(entry, result);
         await _markSyncQueueSyncedById(entry.row.id);
+        await _refreshTicketSyncStatus(entry.row.recordId);
         synced++;
         continue;
       }
 
       if (await _tryReconcileBatchVoidConflict(entry, result)) {
         await _markSyncQueueSyncedById(entry.row.id);
+        await _refreshTicketSyncStatus(entry.row.recordId);
         synced++;
         continue;
       }
@@ -2600,23 +3124,22 @@ WHERE t.sync_status = 'pending'
     if (localId.isEmpty) return;
 
     final serverId = result.serverTransactionId?.trim() ?? '';
-    if (serverId.isNotEmpty) {
-      await updateServerTicketId(localId, serverId);
-    }
-
     final txn = result.transaction ?? const <String, dynamic>{};
     final voidMeta = _voidAuditCompanion(txn);
     final fallbackReason = entry.item['void_reason']?.toString();
     await (_db.update(_db.tickets)..where((t) => t.id.equals(localId))).write(
       TicketsCompanion(
         status: const Value('void'),
+        serverTicketId: serverId.isNotEmpty
+            ? Value(serverId)
+            : const Value.absent(),
         pendingVoidRequest: const Value(false),
         pendingVoidReason: const Value(null),
         voidReason: voidMeta.voidReason.present
             ? voidMeta.voidReason
             : (fallbackReason != null && fallbackReason.isNotEmpty
-                ? Value(fallbackReason)
-                : const Value.absent()),
+                  ? Value(fallbackReason)
+                  : const Value.absent()),
         voidedByJson: voidMeta.voidedByJson,
         voidedAt: voidMeta.voidedAt,
       ),
@@ -2633,7 +3156,7 @@ WHERE t.sync_status = 'pending'
     if (localId.isEmpty) return false;
     final reason = entry.item['void_reason']?.toString();
     await _markTicketVoidLocally(localId, reason);
-    await _markVoidQueuesSyncedForTicket(localId);
+    await _markVoidFullySettled(localId);
     ValetLog.info(
       'TicketService.syncPendingVoidsBatch',
       'reconciled already-voided ticket=$localId',
@@ -2678,10 +3201,11 @@ WHERE t.sync_status = 'pending'
     final statusUpdate = txnStatus == 'lost'
         ? 'lost'
         : txnStatus == 'completed'
-            ? 'completed'
-            : null;
+        ? 'completed'
+        : null;
 
-    final checkOutRaw = txn['time_out'] ??
+    final checkOutRaw =
+        txn['time_out'] ??
         txn['timeOut'] ??
         txn['check_out_at'] ??
         txn['checkOutAt'];
@@ -2690,7 +3214,9 @@ WHERE t.sync_status = 'pending'
     await (_db.update(_db.tickets)..where((t) => t.id.equals(localId))).write(
       TicketsCompanion(
         syncStatus: const Value('synced'),
-        status: statusUpdate != null ? Value(statusUpdate) : const Value.absent(),
+        status: statusUpdate != null
+            ? Value(statusUpdate)
+            : const Value.absent(),
         checkOutAt: checkOutAt != null && checkOutAt.isNotEmpty
             ? Value(checkOutAt)
             : const Value.absent(),
@@ -2722,14 +3248,14 @@ WHERE t.sync_status = 'pending'
 
   Future<void> _markSyncQueueSyncedById(String queueId) async {
     await (_db.update(_db.syncQueue)..where((q) => q.id.equals(queueId))).write(
-          const SyncQueueCompanion(syncStatus: Value('synced')),
-        );
+      const SyncQueueCompanion(syncStatus: Value('synced')),
+    );
   }
 
   Future<void> _markSyncQueueFailedById(String queueId) async {
     await (_db.update(_db.syncQueue)..where((q) => q.id.equals(queueId))).write(
-          const SyncQueueCompanion(syncStatus: Value('failed')),
-        );
+      const SyncQueueCompanion(syncStatus: Value('failed')),
+    );
   }
 
   _BatchCheckInEntry? _matchBatchCheckInEntry(
@@ -2774,6 +3300,7 @@ WHERE t.sync_status = 'pending'
   Future<void> _applyBatchCheckInSuccess(
     _BatchCheckInEntry entry,
     BatchCheckInResultItem result,
+    String token,
   ) async {
     final localId = entry.row.recordId.trim();
     final serverId = result.serverTransactionId?.trim() ?? '';
@@ -2795,6 +3322,24 @@ WHERE t.sync_status = 'pending'
       return;
     }
 
+    final selectedTimeIn = entry.timeIn?.trim() ?? '';
+    if (selectedTimeIn.isNotEmpty) {
+      final selected = PhilippineTime.fromApiIso(selectedTimeIn);
+      try {
+        await _transactionsApi.updateCheckInTime(
+          token: token,
+          transactionId: serverId,
+          timeIn: selected,
+        );
+      } catch (_) {
+        await enqueueCheckInTimePatch(
+          localTicketId: localId,
+          serverTicketId: serverId,
+          timeIn: selected,
+        );
+      }
+    }
+
     final body = entry.item;
     final vrNo = result.vrNo.trim().isNotEmpty
         ? result.vrNo.trim()
@@ -2802,10 +3347,12 @@ WHERE t.sync_status = 'pending'
     final voidMeta = _voidAuditCompanion(txn);
     final voidStatus = _resolveVoidStatus(txn);
     final queuedSlotId = body['slot_id']?.toString().trim() ?? '';
-    final serverCheckIn = CheckInTimeResolution.resolveWallIsoFromTransaction(
-      txn,
-      localFallback: entry.ticket?.checkInAt,
-    );
+    final serverCheckIn = selectedTimeIn.isNotEmpty
+        ? selectedTimeIn
+        : CheckInTimeResolution.resolveWallIsoFromTransaction(
+            txn,
+            localFallback: entry.ticket?.checkInAt,
+          );
     await (_db.update(_db.tickets)..where((t) => t.id.equals(localId))).write(
       TicketsCompanion(
         syncStatus: const Value('synced'),
@@ -2873,8 +3420,8 @@ WHERE t.sync_status = 'pending'
     final plate = result.plateNumber.trim().isNotEmpty
         ? result.plateNumber.trim()
         : entry.item['vehicle'] is Map
-            ? (entry.item['vehicle'] as Map)['plate_number']?.toString() ?? ''
-            : '';
+        ? (entry.item['vehicle'] as Map)['plate_number']?.toString() ?? ''
+        : '';
     final vrNo = result.vrNo.trim().isNotEmpty
         ? result.vrNo.trim()
         : entry.item['vr_no']?.toString().trim() ?? '';
@@ -2888,6 +3435,11 @@ WHERE t.sync_status = 'pending'
     if (serverId == null) return false;
 
     await updateServerTicketId(localId, serverId);
+    await _applyQueuedCheckInTime(
+      token: token,
+      transactionId: serverId,
+      rawTimeIn: entry.timeIn,
+    );
     await (_db.update(_db.tickets)..where((t) => t.id.equals(localId))).write(
       const TicketsCompanion(syncStatus: Value('synced')),
     );
@@ -2908,12 +3460,12 @@ WHERE t.sync_status = 'pending'
     }
 
     final path = body['signature_path']?.toString().trim() ?? '';
-    if (path.isEmpty) {
-      throw StateError('Queued check-in missing signature_path');
-    }
-    final file = File(path);
-    if (!await file.exists()) {
-      throw StateError('Signature file missing: $path');
+    File? file;
+    if (path.isNotEmpty) {
+      file = File(path);
+      if (!await file.exists()) {
+        throw StateError('Signature file missing: $path');
+      }
     }
 
     final vehicleRaw = _mapField(body['vehicle']);
@@ -2941,8 +3493,8 @@ WHERE t.sync_status = 'pending'
     final vrNo = localRow?.vrNo?.trim().isNotEmpty == true
         ? localRow!.vrNo!.trim()
         : (vrFromQueue?.isNotEmpty == true
-            ? vrFromQueue!
-            : (vrFromVehicle?.isNotEmpty == true ? vrFromVehicle! : ''));
+              ? vrFromQueue!
+              : (vrFromVehicle?.isNotEmpty == true ? vrFromVehicle! : ''));
     if (vrNo.isEmpty) {
       throw StateError('Queued check-in missing vr_no');
     }
@@ -2969,6 +3521,14 @@ WHERE t.sync_status = 'pending'
 
       if (localId.isNotEmpty) {
         await updateServerTicketId(localId, response.id);
+      }
+      await _applyQueuedCheckInTime(
+        token: token,
+        transactionId: response.id,
+        rawTimeIn: body['time_in']?.toString(),
+      );
+
+      if (localId.isNotEmpty) {
         final queuedSlotId = body['slot_id']?.toString().trim() ?? '';
         final voidMeta = _voidAuditCompanion(response.rawJson);
         final voidStatus = _resolveVoidStatus(response.rawJson);
@@ -2985,8 +3545,9 @@ WHERE t.sync_status = 'pending'
               : const Value.absent(),
           vrNo: Value(vrNo),
         );
-        await (_db.update(_db.tickets)..where((t) => t.id.equals(localId)))
-            .write(companion);
+        await (_db.update(
+          _db.tickets,
+        )..where((t) => t.id.equals(localId))).write(companion);
       }
       return response;
     } on VrNumberConflictOnServerException catch (_) {
@@ -2994,15 +3555,54 @@ WHERE t.sync_status = 'pending'
         localTicketId: localId,
         token: token,
       );
-      if (reconciled != null) return reconciled;
+      if (reconciled != null) {
+        await _applyQueuedCheckInTime(
+          token: token,
+          transactionId: reconciled.id,
+          rawTimeIn: body['time_in']?.toString(),
+        );
+        return reconciled;
+      }
       rethrow;
     } on VehicleAlreadyCheckedInException catch (_) {
       final reconciled = await _reconcileQueuedCheckInConflict(
         localTicketId: localId,
         token: token,
       );
-      if (reconciled != null) return reconciled;
+      if (reconciled != null) {
+        await _applyQueuedCheckInTime(
+          token: token,
+          transactionId: reconciled.id,
+          rawTimeIn: body['time_in']?.toString(),
+        );
+        return reconciled;
+      }
       rethrow;
+    }
+  }
+
+  Future<void> _applyQueuedCheckInTime({
+    required String token,
+    required String transactionId,
+    String? rawTimeIn,
+  }) async {
+    final value = rawTimeIn?.trim() ?? '';
+    if (value.isEmpty) return;
+    final selected = PhilippineTime.fromApiIso(value);
+    try {
+      await _transactionsApi.updateCheckInTime(
+        token: token,
+        transactionId: transactionId,
+        timeIn: selected,
+      );
+    } catch (_) {
+      final local = await _ticketByServerId(transactionId);
+      if (local == null) rethrow;
+      await enqueueCheckInTimePatch(
+        localTicketId: local.id,
+        serverTicketId: transactionId,
+        timeIn: selected,
+      );
     }
   }
 
@@ -3034,8 +3634,8 @@ WHERE t.sync_status = 'pending'
 
     final ticketNumber =
         body['ticket_number']?.toString().trim().isNotEmpty == true
-            ? body['ticket_number'].toString().trim()
-            : localId;
+        ? body['ticket_number'].toString().trim()
+        : localId;
 
     final localRow = await ticketById(localId);
     final vrFromQueue = body['vr_no']?.toString().trim() ?? '';
@@ -3055,6 +3655,7 @@ WHERE t.sync_status = 'pending'
         vrNo: vrNo,
         driverIn: body['driver_in']?.toString(),
         driverOut: body['driver_out']?.toString(),
+        parkingType: body['parking_type']?.toString(),
       );
 
       await updateServerTicketId(localId, response.id);
@@ -3281,12 +3882,15 @@ WHERE t.sync_status = 'pending'
   }
 
   static String _vrNoFromTransactionJson(Map<String, dynamic> json) {
-    final top = json['vr_no']?.toString().trim() ?? json['vrNo']?.toString().trim();
+    final top =
+        json['vr_no']?.toString().trim() ?? json['vrNo']?.toString().trim();
     if (top != null && top.isNotEmpty) return top;
     final vehicle = json['vehicle'];
     if (vehicle is Map) {
       final m = Map<String, dynamic>.from(vehicle);
-      return m['vr_no']?.toString().trim() ?? m['vrNo']?.toString().trim() ?? '';
+      return m['vr_no']?.toString().trim() ??
+          m['vrNo']?.toString().trim() ??
+          '';
     }
     return '';
   }
@@ -3408,7 +4012,9 @@ WHERE t.sync_status = 'pending'
       return CheckoutTicketDisplay(
         customerName: (name == null || name.isEmpty) ? null : name,
         parkingLine: parkingParts.isEmpty ? null : parkingParts.join(' · '),
-        valetTypeLabel: valetRaw.isEmpty ? null : ValetTypeFormat.label(valetRaw),
+        valetTypeLabel: valetRaw.isEmpty
+            ? null
+            : ValetTypeFormat.label(valetRaw),
       );
     } catch (_) {
       return null;
@@ -3425,11 +4031,10 @@ WHERE t.sync_status = 'pending'
         .getSingleOrNull();
   }
 
-  /// Ticket with [vrNo] (case-insensitive), excluding [excludeTicketId].
-  Future<Ticket?> ticketByVrNo(
-    String vrNo, {
-    String? excludeTicketId,
-  }) async {
+  /// Ticket with matching [vrNo] (digits only).
+  ///
+  /// Same VR is a duplicate regardless of parking type.
+  Future<Ticket?> ticketByVrNo(String vrNo, {String? excludeTicketId}) async {
     final normalized = normalizeVrNumber(vrNo);
     if (normalized.isEmpty) return null;
     final exclude = excludeTicketId?.trim() ?? '';
@@ -3469,6 +4074,8 @@ LIMIT 1
   }
 
   /// Ensures [vrNo] is not already stored on another local ticket.
+  ///
+  /// Uniqueness is on VR number only (parking type does not matter).
   Future<void> ensureVrNoAvailable(
     String vrNo, {
     String? excludeTicketId,
@@ -3583,9 +4190,9 @@ LIMIT 1
     final tid = ticketId.trim();
     final v = normalizeVrNumber(vrNo);
     if (tid.isEmpty || v.isEmpty) return;
-    await (_db.update(_db.tickets)..where((t) => t.id.equals(tid))).write(
-      TicketsCompanion(vrNo: Value(v)),
-    );
+    await (_db.update(
+      _db.tickets,
+    )..where((t) => t.id.equals(tid))).write(TicketsCompanion(vrNo: Value(v)));
   }
 
   /// Persists checkout metadata on the local ticket row (offline display / replay).
@@ -3662,13 +4269,13 @@ LIMIT 1
         voidReason: voidMeta.voidReason.present
             ? voidMeta.voidReason
             : (fallbackReason?.trim().isNotEmpty == true
-                ? Value(fallbackReason!.trim())
-                : const Value.absent()),
+                  ? Value(fallbackReason!.trim())
+                  : const Value.absent()),
         voidedByJson: voidMeta.voidedByJson,
         voidedAt: voidMeta.voidedAt,
       ),
     );
-    await _markVoidQueuesSyncedForTicket(row.id);
+    await _markVoidFullySettled(row.id);
   }
 
   /// PATCH `vehicle.plate_number` on the server and update local DB.
@@ -3727,17 +4334,19 @@ LIMIT 1
     final plate = plateNumber.trim().toUpperCase();
     if (tid.isEmpty || sid.isEmpty || plate.isEmpty) return;
 
-    final existing = await (_db.select(_db.syncQueue)..where(
-          (q) =>
-              q.recordId.equals(tid) &
-              q.queueTableName.equals('tickets') &
-              q.operation.equals('patch/plate') &
-              q.syncStatus.isIn(['pending', 'failed']),
-        ))
-        .get();
+    final existing =
+        await (_db.select(_db.syncQueue)..where(
+              (q) =>
+                  q.recordId.equals(tid) &
+                  q.queueTableName.equals('tickets') &
+                  q.operation.equals('patch/plate') &
+                  q.syncStatus.isIn(['pending', 'failed']),
+            ))
+            .get();
     if (existing.isNotEmpty) {
-      await (_db.update(_db.syncQueue)..where((q) => q.id.equals(existing.first.id)))
-          .write(
+      await (_db.update(
+        _db.syncQueue,
+      )..where((q) => q.id.equals(existing.first.id))).write(
         SyncQueueCompanion(
           payload: Value(
             jsonEncode(<String, dynamic>{
@@ -3754,7 +4363,9 @@ LIMIT 1
     }
 
     final now = DateTime.now().toIso8601String();
-    await _db.into(_db.syncQueue).insert(
+    await _db
+        .into(_db.syncQueue)
+        .insert(
           SyncQueueCompanion.insert(
             id: _uuid.v4(),
             operation: 'patch/plate',
@@ -4089,10 +4700,7 @@ WHERE shift_id = ? AND status = 'completed'
     final token = isOnline ? await _activeBearer() : null;
 
     if (isOnline && token != null && token.isNotEmpty) {
-      final map = await _fetchTransactionJsonForDetail(
-        key: key,
-        token: token,
-      );
+      final map = await _fetchTransactionJsonForDetail(key: key, token: token);
 
       // Determine the ticket (from server response or existing Drift row).
       final Ticket ticket;
@@ -4179,7 +4787,6 @@ WHERE shift_id = ? AND status = 'completed'
     return null;
   }
 
-
   Future<TicketDetailSnapshot?> _localDetailSnapshot(String key) async {
     final ticket = await _localTicketByKey(key);
     if (ticket == null) return null;
@@ -4237,13 +4844,9 @@ WHERE shift_id = ? AND status = 'completed'
     Map<String, dynamic> json,
   ) {
     final checkOutAt = _parseCheckOutTime(json);
-    var status = _normalizeTicketStatus(json['status']?.toString() ?? 'active');
-    if (checkOutAt != null && status == 'active') {
-      status = 'completed';
-    }
-    final isCheckedOut = checkOutAt != null ||
-        status == 'completed' ||
-        status == 'lost';
+    final status = _resolvedTicketStatus(json, checkOutAt: checkOutAt);
+    final isCheckedOut =
+        checkOutAt != null || status == 'completed' || status == 'lost';
 
     if (isCheckedOut) {
       return _driverNameFromField(json['driver_out'] ?? json['driverOut']);
@@ -4265,16 +4868,19 @@ WHERE shift_id = ? AND status = 'completed'
     bool? isOvernight,
     bool? isTicketLost,
     CheckoutPreviewRates? appliedRate,
-  }) _detailExtrasFrom({
+  })
+  _detailExtrasFrom({
     Map<String, dynamic>? transactionJson,
     required Ticket ticket,
   }) {
     final localVoided = ticket.status == 'void' || ticket.pendingVoidRequest;
 
     if (transactionJson != null && !localVoided) {
-      final hasOvernight = transactionJson.containsKey('is_overnight') ||
+      final hasOvernight =
+          transactionJson.containsKey('is_overnight') ||
           transactionJson.containsKey('isOvernight');
-      final hasLost = transactionJson.containsKey('ticket_lost') ||
+      final hasLost =
+          transactionJson.containsKey('ticket_lost') ||
           transactionJson.containsKey('ticketLost');
       return (
         voidAudit: VoidAuditInfo.tryFromJson(transactionJson),
@@ -4292,9 +4898,7 @@ WHERE shift_id = ? AND status = 'completed'
 
     VoidAuditInfo? voidAudit = _voidAuditFromTicketRow(ticket);
     if (voidAudit == null && ticket.pendingVoidRequest) {
-      voidAudit = VoidAuditInfo(
-        reason: ticket.pendingVoidReason,
-      );
+      voidAudit = VoidAuditInfo(reason: ticket.pendingVoidReason);
     }
 
     CheckoutPreviewRates? appliedRate;
@@ -4341,7 +4945,8 @@ WHERE shift_id = ? AND status = 'completed'
     Value<String?> voidReason,
     Value<String?> voidedByJson,
     Value<String?> voidedAt,
-  }) _voidAuditCompanion(Map<String, dynamic> json) {
+  })
+  _voidAuditCompanion(Map<String, dynamic> json) {
     final audit = VoidAuditInfo.tryFromJson(json);
     if (audit == null) {
       return (
@@ -4384,18 +4989,19 @@ WHERE shift_id = ? AND status = 'completed'
     final appliedJson = applied is Map && applied.isNotEmpty
         ? jsonEncode(applied)
         : null;
-    final isOvernight = json.containsKey('is_overnight') ||
-            json.containsKey('isOvernight')
+    final isOvernight =
+        json.containsKey('is_overnight') || json.containsKey('isOvernight')
         ? TransactionPaymentFields.isOvernightFrom(json)
         : null;
-    final ticketLost = json.containsKey('ticket_lost') ||
-            json.containsKey('ticketLost')
+    final ticketLost =
+        json.containsKey('ticket_lost') || json.containsKey('ticketLost')
         ? TransactionPaymentFields.isTicketLostFrom(json)
         : null;
-    final includedInCloseCash = json.containsKey('included_in_close_cash') ||
+    final includedInCloseCash =
+        json.containsKey('included_in_close_cash') ||
             json.containsKey('includedInCloseCash')
         ? (json['included_in_close_cash'] == true ||
-            json['includedInCloseCash'] == true)
+              json['includedInCloseCash'] == true)
         : null;
 
     return TicketsCompanion(
@@ -4409,9 +5015,7 @@ WHERE shift_id = ? AND status = 'completed'
       isOvernight: isOvernight != null
           ? Value(isOvernight)
           : const Value.absent(),
-      ticketLost: ticketLost != null
-          ? Value(ticketLost)
-          : const Value.absent(),
+      ticketLost: ticketLost != null ? Value(ticketLost) : const Value.absent(),
       includedInCloseCash: includedInCloseCash != null
           ? Value(includedInCloseCash)
           : const Value.absent(),
@@ -4457,7 +5061,9 @@ WHERE shift_id = ? AND status = 'completed'
     // total within ±₱1. If they don't match (e.g. flatRate was overwritten with
     // a stale offline default but overnight was not), the stored summary is
     // corrupt — fall through to recompute from local Drift rates.
-    if (stored != null && stored.hasFlatRate && _storedBreakdownIsConsistent(stored, amount)) {
+    if (stored != null &&
+        stored.hasFlatRate &&
+        _storedBreakdownIsConsistent(stored, amount)) {
       final change = TransactionPaymentCalculator.computedChange(
         amount: amount,
         cashTendered: cashTendered,
@@ -4498,8 +5104,7 @@ WHERE shift_id = ? AND status = 'completed'
           ticket.checkOutAt != null && ticket.checkOutAt!.isNotEmpty
           ? PhilippineTime.fromApiIso(ticket.checkOutAt!)
           : null,
-      flatBlockHoursOverride:
-          appliedFlatHours > 0 ? appliedFlatHours : null,
+      flatBlockHoursOverride: appliedFlatHours > 0 ? appliedFlatHours : null,
     );
     return payment?.withFlatBlockHours(appliedFlatHours);
   }
@@ -4511,7 +5116,8 @@ WHERE shift_id = ? AND status = 'completed'
     TransactionPaymentSummary s,
     double totalDue,
   ) {
-    final parts = s.flatRate + s.overnightFee + s.succeedingTotal + s.lostTicketFee;
+    final parts =
+        s.flatRate + s.overnightFee + s.succeedingTotal + s.lostTicketFee;
     return (parts - totalDue).abs() < 1.5;
   }
 
@@ -4696,19 +5302,21 @@ WHERE shift_id = ? AND status = 'completed'
       if (byId != null) return byId;
     }
 
-    final queueMatch = await _db.customSelect(
-      '''
+    final queueMatch = await _db
+        .customSelect(
+          '''
 SELECT t.id AS id FROM tickets t
 WHERE t.server_ticket_id = ?
    OR t.id = ?
 LIMIT 1
 ''',
-      variables: [
-        Variable.withString(serverUuid),
-        Variable.withString(tid),
-      ],
-      readsFrom: {_db.tickets},
-    ).getSingleOrNull();
+          variables: [
+            Variable.withString(serverUuid),
+            Variable.withString(tid),
+          ],
+          readsFrom: {_db.tickets},
+        )
+        .getSingleOrNull();
     if (queueMatch != null) {
       return ticketById(queueMatch.read<String>('id'));
     }
@@ -4788,8 +5396,9 @@ LIMIT 1
           TicketsCompanion(
             serverTicketId: Value(serverUuid),
             syncStatus: Value(resolvedSync),
-            isExpressCashier:
-                isExpress ? const Value(true) : const Value.absent(),
+            isExpressCashier: isExpress
+                ? const Value(true)
+                : const Value.absent(),
           ),
         );
       } else {
@@ -4811,12 +5420,19 @@ LIMIT 1
                 : Value(
                     PhilippineTime.normalizeCheckInStorage(fields.checkInAt),
                   ),
-            checkOutAt: Value(fields.checkOutAt),
+            // Several refresh endpoints can return the same completed ticket
+            // at different freshness levels. Never let a stale response erase
+            // or move an already-known checkout time backwards.
+            checkOutAt: _reconciledServerCheckoutTime(
+              existing: existing.checkOutAt,
+              incoming: fields.checkOutAt,
+            ),
             fee: Value(fields.fee),
             status: Value(fields.status),
             driverIn: Value(fields.driverIn),
             driverOut: Value(fields.driverOut),
             parkingInfo: Value(fields.parkingInfo),
+            parkingType: Value(fields.parkingType),
             paymentSummaryJson: paymentJson != null
                 ? Value(paymentJson)
                 : const Value.absent(),
@@ -4829,8 +5445,9 @@ LIMIT 1
             isOvernight: meta.isOvernight,
             ticketLost: meta.ticketLost,
             includedInCloseCash: meta.includedInCloseCash,
-            isExpressCashier:
-                isExpress ? const Value(true) : const Value.absent(),
+            isExpressCashier: isExpress
+                ? const Value(true)
+                : const Value.absent(),
           ),
         );
       }
@@ -4862,8 +5479,8 @@ LIMIT 1
     final saleAt = fields.checkOutAt?.trim().isNotEmpty == true
         ? fields.checkOutAt!.trim()
         : fields.checkInAt.trim().isNotEmpty
-            ? fields.checkInAt.trim()
-            : DateTime.now().toIso8601String();
+        ? fields.checkInAt.trim()
+        : DateTime.now().toIso8601String();
     await _db
         .into(_db.tickets)
         .insert(
@@ -4890,6 +5507,7 @@ LIMIT 1
             driverIn: Value(fields.driverIn),
             driverOut: Value(fields.driverOut),
             parkingInfo: Value(fields.parkingInfo),
+            parkingType: Value(fields.parkingType),
             paymentSummaryJson: paymentJson != null
                 ? Value(paymentJson)
                 : const Value.absent(),
@@ -4900,8 +5518,9 @@ LIMIT 1
             appliedRateJson: meta.appliedRateJson,
             isOvernight: meta.isOvernight,
             ticketLost: meta.ticketLost,
-            includedInCloseCash:
-                meta.includedInCloseCash.present ? meta.includedInCloseCash : const Value(false),
+            includedInCloseCash: meta.includedInCloseCash.present
+                ? meta.includedInCloseCash
+                : const Value(false),
             isExpressCashier: Value(isExpress),
           ),
         );
@@ -4930,7 +5549,8 @@ LIMIT 1
   }
 
   static bool _isTransactionToday(Map<String, dynamic> json) {
-    final raw = json['time_in'] ??
+    final raw =
+        json['time_in'] ??
         json['check_in_at'] ??
         json['checkInAt'] ??
         json['created_at'] ??
@@ -4965,15 +5585,17 @@ LIMIT 1
         ) ??
         '';
     final checkOutAt = _parseCheckOutTime(json);
-    var status = _normalizeTicketStatus(json['status']?.toString() ?? 'active');
-    if (checkOutAt != null && status == 'active') {
-      status = 'completed';
-    }
+    final status = _resolvedTicketStatus(json, checkOutAt: checkOutAt);
 
     final parkingMap = _mapField(json['parking']);
     final parkingJson = TicketParkingInfo.fromParkingMap(
       parkingMap,
     ).toJsonString();
+
+    final parkingTypeRaw = json['parking_type'] ?? json['parkingType'];
+    final parkingType = normalizeParkingTypeForStorage(
+      parkingTypeRaw?.toString(),
+    );
 
     return _ServerTicketFields(
       plateNumber: plate,
@@ -4991,6 +5613,7 @@ LIMIT 1
       driverIn: _driverNameFromField(json['driver_in'] ?? json['driverIn']),
       driverOut: _driverOutColumnFromServerTransaction(json),
       parkingInfo: parkingJson,
+      parkingType: parkingType,
     );
   }
 
@@ -5009,8 +5632,44 @@ LIMIT 1
   }
 
   static String? _parseCheckOutTime(Map<String, dynamic> json) {
-    final raw = json['time_out'] ?? json['timeOut'] ?? json['check_out_at'];
+    final raw =
+        json['time_out'] ??
+        json['timeOut'] ??
+        json['check_out_at'] ??
+        json['checkOutAt'] ??
+        json['checkout_timestamp'] ??
+        json['checkoutTimestamp'];
+    return _parseServerTime(raw);
+  }
+
+  static String? _parseServerTime(dynamic raw) {
+    if (raw is num) {
+      final value = raw.toInt();
+      final seconds = value.abs() >= 100000000000 ? value ~/ 1000 : value;
+      return PhilippineTime.formatIso(PhilippineTime.fromUnixSeconds(seconds));
+    }
+    final text = raw?.toString().trim() ?? '';
+    final unix = int.tryParse(text);
+    if (unix != null) {
+      final seconds = unix.abs() >= 100000000000 ? unix ~/ 1000 : unix;
+      return PhilippineTime.formatIso(PhilippineTime.fromUnixSeconds(seconds));
+    }
     return _parseIsoTime(raw);
+  }
+
+  static Value<String?> _reconciledServerCheckoutTime({
+    required String? existing,
+    required String? incoming,
+  }) {
+    final next = incoming?.trim() ?? '';
+    if (next.isEmpty) return const Value.absent();
+
+    final current = existing?.trim() ?? '';
+    if (current.isEmpty) return Value(next);
+
+    final currentTime = PhilippineTime.fromApiIso(current);
+    final nextTime = PhilippineTime.fromApiIso(next);
+    return nextTime.isBefore(currentTime) ? const Value.absent() : Value(next);
   }
 
   static String? _parseIsoTime(dynamic raw) {
@@ -5072,14 +5731,80 @@ LIMIT 1
     return _scalarString(cond['signature']);
   }
 
-  static String _normalizeTicketStatus(String raw) {
+  static String _resolvedTicketStatus(
+    Map<String, dynamic> json, {
+    required String? checkOutAt,
+  }) {
+    if (TransactionPaymentFields.isTicketLostFrom(json)) return 'lost';
+    final raw = json['status']?.toString().trim() ?? '';
+    final normalized = _tryNormalizeTicketStatus(raw);
+    if (checkOutAt != null &&
+        (normalized == null || normalized == 'active')) {
+      return 'completed';
+    }
+    if (normalized != null) return normalized;
+    throw TransactionsApiException(
+      raw.isEmpty
+          ? 'Server transaction is missing status.'
+          : 'Unsupported server transaction status: $raw',
+    );
+  }
+
+  static String? _tryNormalizeTicketStatus(String raw) {
     final s = raw.trim().toLowerCase();
     if (s == 'lost') return 'lost';
     if (s == 'void' || s == 'voided') return 'void';
-    if (s == 'completed' || s == 'complete') return 'completed';
+    if (s == 'completed' ||
+        s == 'complete' ||
+        s == 'checked_out' ||
+        s == 'checked-out' ||
+        s == 'checkout' ||
+        s == 'check_out') {
+      return 'completed';
+    }
     if (s == 'draft') return 'draft';
     if (s == 'active' || s == 'parked') return 'active';
-    return 'active';
+    return null;
+  }
+
+  static String _normalizeTicketStatus(String raw) =>
+      _tryNormalizeTicketStatus(raw) ?? 'active';
+
+  static bool _isIncludedInCloseCash(Map<String, dynamic> json) {
+    final raw = json['included_in_close_cash'] ?? json['includedInCloseCash'];
+    return raw == true || raw == 1 || raw == '1' || raw == 'true';
+  }
+
+  static bool _isTerminalBefore(
+    Map<String, dynamic> json,
+    DateTime boundary,
+  ) {
+    final checkOutAt = _parseCheckOutTime(json);
+    String status;
+    try {
+      status = _resolvedTicketStatus(json, checkOutAt: checkOutAt);
+    } on TransactionsApiException {
+      return false;
+    }
+    if (status != 'completed' && status != 'lost' && status != 'void') {
+      return false;
+    }
+    final raw = checkOutAt ??
+        _scalarString(
+          json['time_in'] ??
+              json['check_in_at'] ??
+              json['checkInAt'] ??
+              json['created_at'] ??
+              json['createdAt'],
+        );
+    if (raw == null || !raw.contains(RegExp(r'\d{4}-\d{2}-\d{2}'))) {
+      // A terminal row without a date cannot safely belong to the current
+      // shift. Keeping it would make the check-in parser synthesize "now"
+      // and resurrect closed history as a newly parked ticket.
+      return true;
+    }
+    final date = PhilippineTime.fromApiIso(raw);
+    return date.isBefore(boundary);
   }
 
   static double? _feeFromLostResponse(Map<String, dynamic> m) {
@@ -5118,6 +5843,7 @@ class _ServerTicketFields {
     required this.driverIn,
     required this.driverOut,
     this.parkingInfo,
+    this.parkingType,
   });
 
   final String plateNumber;
@@ -5135,6 +5861,7 @@ class _ServerTicketFields {
   final String? driverIn;
   final String? driverOut;
   final String? parkingInfo;
+  final String? parkingType;
 }
 
 class _BatchCheckInEntry {
@@ -5142,11 +5869,13 @@ class _BatchCheckInEntry {
     required this.row,
     required this.item,
     required this.ticket,
+    this.timeIn,
   });
 
   final SyncQueueData row;
   final Map<String, dynamic> item;
   final Ticket? ticket;
+  final String? timeIn;
 }
 
 class _BatchVoidEntry {

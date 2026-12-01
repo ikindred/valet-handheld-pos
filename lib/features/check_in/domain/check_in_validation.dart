@@ -1,3 +1,4 @@
+import '../../../core/formatting/vr_number.dart';
 import '../../../core/formatting/plate_number.dart';
 import '../routing/check_in_step.dart';
 import '../state/check_in_cubit.dart';
@@ -8,12 +9,7 @@ abstract final class CheckInValidation {
     required String customerFullName,
     required String contactNumber,
   }) {
-    if (customerFullName.trim().isEmpty) {
-      return 'Enter customer full name.';
-    }
-    if (contactNumber.trim().isEmpty) {
-      return 'Enter contact number.';
-    }
+    // Customer name and contact number are optional.
     return null;
   }
 
@@ -53,10 +49,7 @@ abstract final class CheckInValidation {
     if (vehicleBrand.trim().isEmpty) {
       return 'Enter brand / model.';
     }
-    if (vehicleColor.trim().isEmpty) {
-      return 'Enter vehicle color.';
-    }
-    if (vehicleVrNo.trim().isEmpty) {
+    if (normalizeVrNumber(vehicleVrNo).isEmpty) {
       return 'Enter a VR number.';
     }
     if (requireParkingSlot && parkingSlotId.trim().isEmpty) {
@@ -85,8 +78,7 @@ abstract final class CheckInValidation {
   static bool isStep2Complete(CheckInState state) =>
       validateStep2FromState(state) == null;
 
-  static bool isStep4Complete(CheckInState state) =>
-      state.isCustomerSignatureComplete;
+  static bool isStep4Complete(CheckInState state) => true;
 
   static bool isCheckInSubmitted(CheckInState state) {
     final serverId = state.serverTicketId?.trim() ?? '';

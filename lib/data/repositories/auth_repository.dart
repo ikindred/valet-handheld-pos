@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/api/transaction_payment_summary.dart';
 import '../../core/config/app_config.dart';
 import '../../core/logging/valet_log.dart';
 import '../../core/services/device_id_service.dart';
@@ -924,6 +925,7 @@ WHERE shift_id = ?
     late final int checkoutCount;
     late final double totalSales;
     late final Map<String, int> byVehicleType;
+    late final CloseCashSucceedingTotals succeeding;
 
     if (shift.isExpressCashier) {
       // Match Manual Ticketing list — ignore dashboard totals that can include
@@ -931,6 +933,7 @@ WHERE shift_id = ?
       checkoutCount = await countExpressCompletedForShift(shift.id);
       totalSales = await sumExpressSalesForShift(shift.id);
       byVehicleType = const {};
+      succeeding = await _succeedingTotalsForExpressShift(shift.id);
     } else {
       var localCheckoutCount = await _countCompletedSinceOpen(
         since,
@@ -987,6 +990,11 @@ WHERE shift_id = ?
       checkoutCount = localCheckoutCount;
       totalSales = localTotalSales;
       byVehicleType = localByVehicleType;
+      succeeding = await _succeedingTotalsSinceOpen(
+        since,
+        userId,
+        shiftId: shift.id,
+      );
     }
 
     return CloseCashShiftStats.fromAggregates(
@@ -996,6 +1004,8 @@ WHERE shift_id = ?
       totalSales: totalSales,
       openingFloat: shift.openingFloat,
       byVehicleType: byVehicleType,
+      succeedingVehicleCount: succeeding.vehicleCount,
+      succeedingBilledHours: succeeding.billedHours,
     );
   }
 
@@ -1118,6 +1128,61 @@ GROUP BY vehicle_type
       counts[key] = (counts[key] ?? 0) + n;
     }
     return counts;
+  }
+
+  Future<CloseCashSucceedingTotals> _succeedingTotalsSinceOpen(
+    String sinceIso,
+    String userId, {
+    required String shiftId,
+  }) async {
+    final rows = await _db
+        .customSelect(
+          '''
+SELECT payment_summary_json AS p FROM tickets
+WHERE user_id = ?
+  AND status IN ('completed', 'lost')
+  AND included_in_close_cash = 0
+  AND (
+    shift_id = ?
+    OR (check_out_at IS NOT NULL AND check_out_at >= ?)
+  )
+''',
+          variables: [
+            Variable<String>(userId),
+            Variable<String>(shiftId),
+            Variable<String>(sinceIso),
+          ],
+          readsFrom: {_db.tickets},
+        )
+        .get();
+    return CloseCashSucceedingTotals.fromPayments(
+      rows.map((row) => TransactionPaymentSummary.fromStoredJson(
+            row.data['p'] as String?,
+          )),
+    );
+  }
+
+  Future<CloseCashSucceedingTotals> _succeedingTotalsForExpressShift(
+    String shiftId,
+  ) async {
+    final rows = await _db
+        .customSelect(
+          '''
+SELECT payment_summary_json AS p FROM tickets
+WHERE shift_id = ?
+  AND status = 'completed'
+  AND is_express_cashier = 1
+  AND included_in_close_cash = 0
+''',
+          variables: [Variable<String>(shiftId)],
+          readsFrom: {_db.tickets},
+        )
+        .get();
+    return CloseCashSucceedingTotals.fromPayments(
+      rows.map((row) => TransactionPaymentSummary.fromStoredJson(
+            row.data['p'] as String?,
+          )),
+    );
   }
 
   Future<Map<String, int>> _vehicleTypeCountsFromRecentCheckouts(
@@ -1342,7 +1407,9 @@ GROUP BY vehicle_type
     } else {
       final uid = await _shifts.shiftUserIdForLocalAccount(localUserId);
       final open = await _shifts.getActiveShift(uid);
-      if (open != null && open.syncStatus == 'pending') {
+      if (open != null &&
+          (open.syncStatus == 'pending' ||
+              await _openShiftHasUnsyncedServerCreate(open.id))) {
         ValetLog.debug(
           'AuthRepository.applyServerOpenCashFlag',
           'skip close — local open shift pending sync',
@@ -1351,5 +1418,20 @@ GROUP BY vehicle_type
       }
       await _shifts.closeActiveShiftForLocalUser(localUserId, 0);
     }
+  }
+
+  /// Outbound `shifts/create` queue row — offline open cash not yet on server.
+  Future<bool> _openShiftHasUnsyncedServerCreate(String shiftId) async {
+    final row = await (_db.select(_db.syncQueue)
+          ..where(
+            (q) =>
+                q.queueTableName.equals('shifts') &
+                q.operation.equals('create') &
+                q.recordId.equals(shiftId) &
+                q.syncStatus.isIn(['pending', 'failed']),
+          )
+          ..limit(1))
+        .getSingleOrNull();
+    return row != null;
   }
 }

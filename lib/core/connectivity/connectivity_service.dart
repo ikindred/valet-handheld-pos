@@ -46,12 +46,16 @@ class ConnectivityService {
   void onRegainedConnection() {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 450), () {
-      unawaited(_runOnlineHooks());
+      unawaited(_runOnlineHooksDeduped());
     });
   }
 
   /// Same hooks as reconnect (Step 3 / Step 7 lifecycle).
   Future<void> onApplicationResumed() {
+    return _runOnlineHooksDeduped();
+  }
+
+  Future<void> _runOnlineHooksDeduped() {
     return _hooksFuture ??= _runOnlineHooks().whenComplete(() {
       _hooksFuture = null;
     });

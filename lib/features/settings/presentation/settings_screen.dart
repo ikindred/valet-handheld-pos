@@ -57,6 +57,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _clearingLocalTransactions = false;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   LocalSyncNotifier? _localSyncNotifier;
+  Timer? _syncInfoDebounce;
 
   @override
   void initState() {
@@ -77,12 +78,17 @@ class _SettingsScreenState extends State<SettingsScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _localSyncNotifier?.removeListener(_onLocalSyncQueueChanged);
+    _syncInfoDebounce?.cancel();
     _connSub?.cancel();
     super.dispose();
   }
 
   void _onLocalSyncQueueChanged() {
-    unawaited(_loadSyncInfo());
+    _syncInfoDebounce?.cancel();
+    _syncInfoDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
+      unawaited(_loadSyncInfo());
+    });
   }
 
   Future<void> _onSyncComplete(SyncComplete state) async {
@@ -753,6 +759,7 @@ class _DataSyncCard extends StatelessWidget {
   bool get _isFullySynced => pendingCount == 0 && failedCount == 0;
 
   String? get _syncSubtitle {
+    if (isSyncing) return 'Syncing offline data…';
     if (!isOnline) {
       if (pendingCount > 0 || failedCount > 0) {
         final parts = <String>[];

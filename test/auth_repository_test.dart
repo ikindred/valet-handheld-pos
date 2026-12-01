@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -186,6 +186,22 @@ void main() {
           );
           expect(await repo.shiftRouteForLocalUser(localUserId), '/dashboard');
 
+          final uid = await shifts.shiftUserIdForLocalAccount(localUserId);
+          final open = await shifts.getActiveShift(uid);
+          expect(open, isNotNull);
+          final shiftId = open!.id;
+          await (db.update(db.shifts)..where((s) => s.id.equals(shiftId))).write(
+                const ShiftsCompanion(syncStatus: Value('synced')),
+              );
+          await (db.delete(db.syncQueue)
+                ..where(
+                  (q) =>
+                      q.queueTableName.equals('shifts') &
+                      q.operation.equals('create') &
+                      q.recordId.equals(shiftId),
+                ))
+              .go();
+
           await repo.applyServerOpenCashFlag(
             localUserId: localUserId,
             isOpenCash: false,
@@ -224,6 +240,48 @@ void main() {
           expect(open?.id, pendingShiftId);
           expect(open?.syncStatus, 'pending');
           expect(await repo.shiftRouteForLocalUser(localUserId), '/dashboard');
+        },
+      );
+
+      test(
+        'is_open_cash false preserves open shift when create queue still pending (zero float)',
+        () async {
+          final localUserId = await seedLocalUser();
+          final uid = await shifts.shiftUserIdForLocalAccount(localUserId);
+          const pendingShiftId = 'offline-open-zero';
+          const now = '2026-07-08T00:19:55.968109Z';
+          await db.into(db.shifts).insert(
+                ShiftsCompanion.insert(
+                  id: pendingShiftId,
+                  userId: uid,
+                  branchId: 'branch-1',
+                  openedAt: now,
+                  openingFloat: 0,
+                  status: 'open',
+                  syncStatus: 'synced',
+                  createdAt: now,
+                ),
+              );
+          await db.into(db.syncQueue).insert(
+                SyncQueueCompanion.insert(
+                  id: 'q-create',
+                  operation: 'create',
+                  queueTableName: 'shifts',
+                  recordId: pendingShiftId,
+                  payload: '{}',
+                  syncStatus: 'pending',
+                  createdAt: now,
+                ),
+              );
+
+          await repo.applyServerOpenCashFlag(
+            localUserId: localUserId,
+            isOpenCash: false,
+          );
+
+          final open = await shifts.getActiveShift(uid);
+          expect(open?.id, pendingShiftId);
+          expect(open?.status, 'open');
         },
       );
 

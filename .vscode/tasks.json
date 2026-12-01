@@ -22,17 +22,45 @@
             }
         },
         {
+            "label": "Flutter Build Debug APK",
+            "type": "shell",
+            "command": "flutter build apk --debug",
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "group": "apk-build"
+            },
+            "group": "build"
+        },
+        {
             "label": "Flutter Build Release APK",
             "type": "shell",
             "command": "flutter build apk --release",
             "problemMatcher": [],
             "presentation": {
                 "reveal": "always",
-                "panel": "dedicated"
+                "panel": "shared",
+                "group": "apk-build"
+            },
+            "group": "build"
+        },
+        {
+            "label": "Flutter Build Debug and Release APKs",
+            "dependsOn": [
+                "Flutter Build Debug APK",
+                "Flutter Build Release APK"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "group": "apk-build"
             },
             "group": {
                 "kind": "build",
-                "isDefault": false
+                "isDefault": true
             }
         }
     ],

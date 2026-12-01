@@ -14,6 +14,8 @@ class CloseCashReceiptData {
     required this.vehicleTypeStats,
     required this.activeCheckInCount,
     required this.actualCashLabel,
+    this.succeedingVehicleCount = 0,
+    this.succeedingHoursLabel = '0h',
     this.isExpressCashier = false,
   });
 
@@ -26,6 +28,8 @@ class CloseCashReceiptData {
   final List<CloseCashVehicleTypeStat> vehicleTypeStats;
   final int activeCheckInCount;
   final String actualCashLabel;
+  final int succeedingVehicleCount;
+  final String succeedingHoursLabel;
   final bool isExpressCashier;
 
   String get headerBranchLine {
@@ -60,6 +64,8 @@ class CloseCashReceiptData {
       vehicleTypeStats: stats.vehicleTypes,
       activeCheckInCount: activeCheckInCount,
       actualCashLabel: ReceiptPrintFormat.pesoAmount(actualCash),
+      succeedingVehicleCount: stats.succeedingVehicleCount,
+      succeedingHoursLabel: stats.succeedingHoursLabel,
       isExpressCashier: isExpressCashier,
     );
   }

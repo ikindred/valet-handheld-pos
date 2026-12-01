@@ -2613,6 +2613,12 @@ class $TicketsTable extends Tickets with TableInfo<$TicketsTable, Ticket> {
   late final GeneratedColumn<String> vrNo = GeneratedColumn<String>(
       'vr_no', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _parkingTypeMeta =
+      const VerificationMeta('parkingType');
+  @override
+  late final GeneratedColumn<String> parkingType = GeneratedColumn<String>(
+      'parking_type', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _isOvernightMeta =
       const VerificationMeta('isOvernight');
   @override
@@ -2724,6 +2730,7 @@ class $TicketsTable extends Tickets with TableInfo<$TicketsTable, Ticket> {
         paymentSummaryJson,
         slotId,
         vrNo,
+        parkingType,
         isOvernight,
         ticketLost,
         appliedRateJson,
@@ -2903,6 +2910,12 @@ class $TicketsTable extends Tickets with TableInfo<$TicketsTable, Ticket> {
       context.handle(
           _vrNoMeta, vrNo.isAcceptableOrUnknown(data['vr_no']!, _vrNoMeta));
     }
+    if (data.containsKey('parking_type')) {
+      context.handle(
+          _parkingTypeMeta,
+          parkingType.isAcceptableOrUnknown(
+              data['parking_type']!, _parkingTypeMeta));
+    }
     if (data.containsKey('is_overnight')) {
       context.handle(
           _isOvernightMeta,
@@ -3026,6 +3039,8 @@ class $TicketsTable extends Tickets with TableInfo<$TicketsTable, Ticket> {
           .read(DriftSqlType.string, data['${effectivePrefix}slot_id']),
       vrNo: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}vr_no']),
+      parkingType: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}parking_type']),
       isOvernight: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}is_overnight']),
       ticketLost: attachedDatabase.typeMapping
@@ -3108,6 +3123,10 @@ class Ticket extends DataClass implements Insertable<Ticket> {
   /// Valet receipt number from check-in or server.
   final String? vrNo;
 
+  /// Optional parking type from VR entry (`parking_type`). Paired with [vrNo]
+  /// for uniqueness: same type + same VR is a duplicate; null type ≠ typed.
+  final String? parkingType;
+
   /// Whether overnight fee was applied at checkout.
   final bool? isOvernight;
 
@@ -3168,6 +3187,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
       this.paymentSummaryJson,
       this.slotId,
       this.vrNo,
+      this.parkingType,
       this.isOvernight,
       this.ticketLost,
       this.appliedRateJson,
@@ -3226,6 +3246,9 @@ class Ticket extends DataClass implements Insertable<Ticket> {
     }
     if (!nullToAbsent || vrNo != null) {
       map['vr_no'] = Variable<String>(vrNo);
+    }
+    if (!nullToAbsent || parkingType != null) {
+      map['parking_type'] = Variable<String>(parkingType);
     }
     if (!nullToAbsent || isOvernight != null) {
       map['is_overnight'] = Variable<bool>(isOvernight);
@@ -3299,6 +3322,9 @@ class Ticket extends DataClass implements Insertable<Ticket> {
       slotId:
           slotId == null && nullToAbsent ? const Value.absent() : Value(slotId),
       vrNo: vrNo == null && nullToAbsent ? const Value.absent() : Value(vrNo),
+      parkingType: parkingType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(parkingType),
       isOvernight: isOvernight == null && nullToAbsent
           ? const Value.absent()
           : Value(isOvernight),
@@ -3360,6 +3386,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
           serializer.fromJson<String?>(json['paymentSummaryJson']),
       slotId: serializer.fromJson<String?>(json['slotId']),
       vrNo: serializer.fromJson<String?>(json['vrNo']),
+      parkingType: serializer.fromJson<String?>(json['parkingType']),
       isOvernight: serializer.fromJson<bool?>(json['isOvernight']),
       ticketLost: serializer.fromJson<bool?>(json['ticketLost']),
       appliedRateJson: serializer.fromJson<String?>(json['appliedRateJson']),
@@ -3404,6 +3431,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
       'paymentSummaryJson': serializer.toJson<String?>(paymentSummaryJson),
       'slotId': serializer.toJson<String?>(slotId),
       'vrNo': serializer.toJson<String?>(vrNo),
+      'parkingType': serializer.toJson<String?>(parkingType),
       'isOvernight': serializer.toJson<bool?>(isOvernight),
       'ticketLost': serializer.toJson<bool?>(ticketLost),
       'appliedRateJson': serializer.toJson<String?>(appliedRateJson),
@@ -3444,6 +3472,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
           Value<String?> paymentSummaryJson = const Value.absent(),
           Value<String?> slotId = const Value.absent(),
           Value<String?> vrNo = const Value.absent(),
+          Value<String?> parkingType = const Value.absent(),
           Value<bool?> isOvernight = const Value.absent(),
           Value<bool?> ticketLost = const Value.absent(),
           Value<String?> appliedRateJson = const Value.absent(),
@@ -3485,6 +3514,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
             : this.paymentSummaryJson,
         slotId: slotId.present ? slotId.value : this.slotId,
         vrNo: vrNo.present ? vrNo.value : this.vrNo,
+        parkingType: parkingType.present ? parkingType.value : this.parkingType,
         isOvernight: isOvernight.present ? isOvernight.value : this.isOvernight,
         ticketLost: ticketLost.present ? ticketLost.value : this.ticketLost,
         appliedRateJson: appliedRateJson.present
@@ -3552,6 +3582,8 @@ class Ticket extends DataClass implements Insertable<Ticket> {
           : this.paymentSummaryJson,
       slotId: data.slotId.present ? data.slotId.value : this.slotId,
       vrNo: data.vrNo.present ? data.vrNo.value : this.vrNo,
+      parkingType:
+          data.parkingType.present ? data.parkingType.value : this.parkingType,
       isOvernight:
           data.isOvernight.present ? data.isOvernight.value : this.isOvernight,
       ticketLost:
@@ -3611,6 +3643,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
           ..write('paymentSummaryJson: $paymentSummaryJson, ')
           ..write('slotId: $slotId, ')
           ..write('vrNo: $vrNo, ')
+          ..write('parkingType: $parkingType, ')
           ..write('isOvernight: $isOvernight, ')
           ..write('ticketLost: $ticketLost, ')
           ..write('appliedRateJson: $appliedRateJson, ')
@@ -3653,6 +3686,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
         paymentSummaryJson,
         slotId,
         vrNo,
+        parkingType,
         isOvernight,
         ticketLost,
         appliedRateJson,
@@ -3694,6 +3728,7 @@ class Ticket extends DataClass implements Insertable<Ticket> {
           other.paymentSummaryJson == this.paymentSummaryJson &&
           other.slotId == this.slotId &&
           other.vrNo == this.vrNo &&
+          other.parkingType == this.parkingType &&
           other.isOvernight == this.isOvernight &&
           other.ticketLost == this.ticketLost &&
           other.appliedRateJson == this.appliedRateJson &&
@@ -3733,6 +3768,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
   final Value<String?> paymentSummaryJson;
   final Value<String?> slotId;
   final Value<String?> vrNo;
+  final Value<String?> parkingType;
   final Value<bool?> isOvernight;
   final Value<bool?> ticketLost;
   final Value<String?> appliedRateJson;
@@ -3771,6 +3807,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
     this.paymentSummaryJson = const Value.absent(),
     this.slotId = const Value.absent(),
     this.vrNo = const Value.absent(),
+    this.parkingType = const Value.absent(),
     this.isOvernight = const Value.absent(),
     this.ticketLost = const Value.absent(),
     this.appliedRateJson = const Value.absent(),
@@ -3810,6 +3847,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
     this.paymentSummaryJson = const Value.absent(),
     this.slotId = const Value.absent(),
     this.vrNo = const Value.absent(),
+    this.parkingType = const Value.absent(),
     this.isOvernight = const Value.absent(),
     this.ticketLost = const Value.absent(),
     this.appliedRateJson = const Value.absent(),
@@ -3863,6 +3901,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
     Expression<String>? paymentSummaryJson,
     Expression<String>? slotId,
     Expression<String>? vrNo,
+    Expression<String>? parkingType,
     Expression<bool>? isOvernight,
     Expression<bool>? ticketLost,
     Expression<String>? appliedRateJson,
@@ -3903,6 +3942,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
         'payment_summary_json': paymentSummaryJson,
       if (slotId != null) 'slot_id': slotId,
       if (vrNo != null) 'vr_no': vrNo,
+      if (parkingType != null) 'parking_type': parkingType,
       if (isOvernight != null) 'is_overnight': isOvernight,
       if (ticketLost != null) 'ticket_lost': ticketLost,
       if (appliedRateJson != null) 'applied_rate_json': appliedRateJson,
@@ -3946,6 +3986,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
       Value<String?>? paymentSummaryJson,
       Value<String?>? slotId,
       Value<String?>? vrNo,
+      Value<String?>? parkingType,
       Value<bool?>? isOvernight,
       Value<bool?>? ticketLost,
       Value<String?>? appliedRateJson,
@@ -3984,6 +4025,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
       paymentSummaryJson: paymentSummaryJson ?? this.paymentSummaryJson,
       slotId: slotId ?? this.slotId,
       vrNo: vrNo ?? this.vrNo,
+      parkingType: parkingType ?? this.parkingType,
       isOvernight: isOvernight ?? this.isOvernight,
       ticketLost: ticketLost ?? this.ticketLost,
       appliedRateJson: appliedRateJson ?? this.appliedRateJson,
@@ -4077,6 +4119,9 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
     if (vrNo.present) {
       map['vr_no'] = Variable<String>(vrNo.value);
     }
+    if (parkingType.present) {
+      map['parking_type'] = Variable<String>(parkingType.value);
+    }
     if (isOvernight.present) {
       map['is_overnight'] = Variable<bool>(isOvernight.value);
     }
@@ -4144,6 +4189,7 @@ class TicketsCompanion extends UpdateCompanion<Ticket> {
           ..write('paymentSummaryJson: $paymentSummaryJson, ')
           ..write('slotId: $slotId, ')
           ..write('vrNo: $vrNo, ')
+          ..write('parkingType: $parkingType, ')
           ..write('isOvernight: $isOvernight, ')
           ..write('ticketLost: $ticketLost, ')
           ..write('appliedRateJson: $appliedRateJson, ')
@@ -4210,6 +4256,12 @@ class $SyncQueueTable extends SyncQueue
       type: DriftSqlType.int,
       requiredDuringInsert: false,
       defaultValue: const Constant(0));
+  static const VerificationMeta _lastErrorMeta =
+      const VerificationMeta('lastError');
+  @override
+  late final GeneratedColumn<String> lastError = GeneratedColumn<String>(
+      'last_error', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _createdAtMeta =
       const VerificationMeta('createdAt');
   @override
@@ -4225,6 +4277,7 @@ class $SyncQueueTable extends SyncQueue
         payload,
         syncStatus,
         retryCount,
+        lastError,
         createdAt
       ];
   @override
@@ -4282,6 +4335,10 @@ class $SyncQueueTable extends SyncQueue
           retryCount.isAcceptableOrUnknown(
               data['retry_count']!, _retryCountMeta));
     }
+    if (data.containsKey('last_error')) {
+      context.handle(_lastErrorMeta,
+          lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta));
+    }
     if (data.containsKey('created_at')) {
       context.handle(_createdAtMeta,
           createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
@@ -4311,6 +4368,8 @@ class $SyncQueueTable extends SyncQueue
           .read(DriftSqlType.string, data['${effectivePrefix}sync_status'])!,
       retryCount: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}retry_count'])!,
+      lastError: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}last_error']),
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}created_at'])!,
     );
@@ -4338,6 +4397,9 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
   /// `pending` | `synced` | `failed`
   final String syncStatus;
   final int retryCount;
+
+  /// Last user-facing sync failure message (cleared on success / retry).
+  final String? lastError;
   final String createdAt;
   const SyncQueueData(
       {required this.id,
@@ -4347,6 +4409,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
       required this.payload,
       required this.syncStatus,
       required this.retryCount,
+      this.lastError,
       required this.createdAt});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -4358,6 +4421,9 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
     map['payload'] = Variable<String>(payload);
     map['sync_status'] = Variable<String>(syncStatus);
     map['retry_count'] = Variable<int>(retryCount);
+    if (!nullToAbsent || lastError != null) {
+      map['last_error'] = Variable<String>(lastError);
+    }
     map['created_at'] = Variable<String>(createdAt);
     return map;
   }
@@ -4371,6 +4437,9 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
       payload: Value(payload),
       syncStatus: Value(syncStatus),
       retryCount: Value(retryCount),
+      lastError: lastError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastError),
       createdAt: Value(createdAt),
     );
   }
@@ -4386,6 +4455,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
       payload: serializer.fromJson<String>(json['payload']),
       syncStatus: serializer.fromJson<String>(json['syncStatus']),
       retryCount: serializer.fromJson<int>(json['retryCount']),
+      lastError: serializer.fromJson<String?>(json['lastError']),
       createdAt: serializer.fromJson<String>(json['createdAt']),
     );
   }
@@ -4400,6 +4470,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
       'payload': serializer.toJson<String>(payload),
       'syncStatus': serializer.toJson<String>(syncStatus),
       'retryCount': serializer.toJson<int>(retryCount),
+      'lastError': serializer.toJson<String?>(lastError),
       'createdAt': serializer.toJson<String>(createdAt),
     };
   }
@@ -4412,6 +4483,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
           String? payload,
           String? syncStatus,
           int? retryCount,
+          Value<String?> lastError = const Value.absent(),
           String? createdAt}) =>
       SyncQueueData(
         id: id ?? this.id,
@@ -4421,6 +4493,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
         payload: payload ?? this.payload,
         syncStatus: syncStatus ?? this.syncStatus,
         retryCount: retryCount ?? this.retryCount,
+        lastError: lastError.present ? lastError.value : this.lastError,
         createdAt: createdAt ?? this.createdAt,
       );
   SyncQueueData copyWithCompanion(SyncQueueCompanion data) {
@@ -4436,6 +4509,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
           data.syncStatus.present ? data.syncStatus.value : this.syncStatus,
       retryCount:
           data.retryCount.present ? data.retryCount.value : this.retryCount,
+      lastError: data.lastError.present ? data.lastError.value : this.lastError,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -4450,6 +4524,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
           ..write('payload: $payload, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('retryCount: $retryCount, ')
+          ..write('lastError: $lastError, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -4457,7 +4532,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
 
   @override
   int get hashCode => Object.hash(id, operation, queueTableName, recordId,
-      payload, syncStatus, retryCount, createdAt);
+      payload, syncStatus, retryCount, lastError, createdAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4469,6 +4544,7 @@ class SyncQueueData extends DataClass implements Insertable<SyncQueueData> {
           other.payload == this.payload &&
           other.syncStatus == this.syncStatus &&
           other.retryCount == this.retryCount &&
+          other.lastError == this.lastError &&
           other.createdAt == this.createdAt);
 }
 
@@ -4480,6 +4556,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
   final Value<String> payload;
   final Value<String> syncStatus;
   final Value<int> retryCount;
+  final Value<String?> lastError;
   final Value<String> createdAt;
   final Value<int> rowid;
   const SyncQueueCompanion({
@@ -4490,6 +4567,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
     this.payload = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.retryCount = const Value.absent(),
+    this.lastError = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -4501,6 +4579,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
     required String payload,
     required String syncStatus,
     this.retryCount = const Value.absent(),
+    this.lastError = const Value.absent(),
     required String createdAt,
     this.rowid = const Value.absent(),
   })  : id = Value(id),
@@ -4518,6 +4597,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
     Expression<String>? payload,
     Expression<String>? syncStatus,
     Expression<int>? retryCount,
+    Expression<String>? lastError,
     Expression<String>? createdAt,
     Expression<int>? rowid,
   }) {
@@ -4529,6 +4609,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
       if (payload != null) 'payload': payload,
       if (syncStatus != null) 'sync_status': syncStatus,
       if (retryCount != null) 'retry_count': retryCount,
+      if (lastError != null) 'last_error': lastError,
       if (createdAt != null) 'created_at': createdAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -4542,6 +4623,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
       Value<String>? payload,
       Value<String>? syncStatus,
       Value<int>? retryCount,
+      Value<String?>? lastError,
       Value<String>? createdAt,
       Value<int>? rowid}) {
     return SyncQueueCompanion(
@@ -4552,6 +4634,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
       payload: payload ?? this.payload,
       syncStatus: syncStatus ?? this.syncStatus,
       retryCount: retryCount ?? this.retryCount,
+      lastError: lastError ?? this.lastError,
       createdAt: createdAt ?? this.createdAt,
       rowid: rowid ?? this.rowid,
     );
@@ -4581,6 +4664,9 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
     if (retryCount.present) {
       map['retry_count'] = Variable<int>(retryCount.value);
     }
+    if (lastError.present) {
+      map['last_error'] = Variable<String>(lastError.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<String>(createdAt.value);
     }
@@ -4600,6 +4686,7 @@ class SyncQueueCompanion extends UpdateCompanion<SyncQueueData> {
           ..write('payload: $payload, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('retryCount: $retryCount, ')
+          ..write('lastError: $lastError, ')
           ..write('createdAt: $createdAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -6886,6 +6973,7 @@ typedef $$TicketsTableCreateCompanionBuilder = TicketsCompanion Function({
   Value<String?> paymentSummaryJson,
   Value<String?> slotId,
   Value<String?> vrNo,
+  Value<String?> parkingType,
   Value<bool?> isOvernight,
   Value<bool?> ticketLost,
   Value<String?> appliedRateJson,
@@ -6925,6 +7013,7 @@ typedef $$TicketsTableUpdateCompanionBuilder = TicketsCompanion Function({
   Value<String?> paymentSummaryJson,
   Value<String?> slotId,
   Value<String?> vrNo,
+  Value<String?> parkingType,
   Value<bool?> isOvernight,
   Value<bool?> ticketLost,
   Value<String?> appliedRateJson,
@@ -6981,6 +7070,7 @@ class $$TicketsTableTableManager extends RootTableManager<
             Value<String?> paymentSummaryJson = const Value.absent(),
             Value<String?> slotId = const Value.absent(),
             Value<String?> vrNo = const Value.absent(),
+            Value<String?> parkingType = const Value.absent(),
             Value<bool?> isOvernight = const Value.absent(),
             Value<bool?> ticketLost = const Value.absent(),
             Value<String?> appliedRateJson = const Value.absent(),
@@ -7020,6 +7110,7 @@ class $$TicketsTableTableManager extends RootTableManager<
             paymentSummaryJson: paymentSummaryJson,
             slotId: slotId,
             vrNo: vrNo,
+            parkingType: parkingType,
             isOvernight: isOvernight,
             ticketLost: ticketLost,
             appliedRateJson: appliedRateJson,
@@ -7059,6 +7150,7 @@ class $$TicketsTableTableManager extends RootTableManager<
             Value<String?> paymentSummaryJson = const Value.absent(),
             Value<String?> slotId = const Value.absent(),
             Value<String?> vrNo = const Value.absent(),
+            Value<String?> parkingType = const Value.absent(),
             Value<bool?> isOvernight = const Value.absent(),
             Value<bool?> ticketLost = const Value.absent(),
             Value<String?> appliedRateJson = const Value.absent(),
@@ -7098,6 +7190,7 @@ class $$TicketsTableTableManager extends RootTableManager<
             paymentSummaryJson: paymentSummaryJson,
             slotId: slotId,
             vrNo: vrNo,
+            parkingType: parkingType,
             isOvernight: isOvernight,
             ticketLost: ticketLost,
             appliedRateJson: appliedRateJson,
@@ -7234,6 +7327,11 @@ class $$TicketsTableFilterComposer
 
   ColumnFilters<String> get vrNo => $state.composableBuilder(
       column: $state.table.vrNo,
+      builder: (column, joinBuilders) =>
+          ColumnFilters(column, joinBuilders: joinBuilders));
+
+  ColumnFilters<String> get parkingType => $state.composableBuilder(
+      column: $state.table.parkingType,
       builder: (column, joinBuilders) =>
           ColumnFilters(column, joinBuilders: joinBuilders));
 
@@ -7428,6 +7526,11 @@ class $$TicketsTableOrderingComposer
       builder: (column, joinBuilders) =>
           ColumnOrderings(column, joinBuilders: joinBuilders));
 
+  ColumnOrderings<String> get parkingType => $state.composableBuilder(
+      column: $state.table.parkingType,
+      builder: (column, joinBuilders) =>
+          ColumnOrderings(column, joinBuilders: joinBuilders));
+
   ColumnOrderings<bool> get isOvernight => $state.composableBuilder(
       column: $state.table.isOvernight,
       builder: (column, joinBuilders) =>
@@ -7504,6 +7607,7 @@ typedef $$SyncQueueTableCreateCompanionBuilder = SyncQueueCompanion Function({
   required String payload,
   required String syncStatus,
   Value<int> retryCount,
+  Value<String?> lastError,
   required String createdAt,
   Value<int> rowid,
 });
@@ -7515,6 +7619,7 @@ typedef $$SyncQueueTableUpdateCompanionBuilder = SyncQueueCompanion Function({
   Value<String> payload,
   Value<String> syncStatus,
   Value<int> retryCount,
+  Value<String?> lastError,
   Value<String> createdAt,
   Value<int> rowid,
 });
@@ -7543,6 +7648,7 @@ class $$SyncQueueTableTableManager extends RootTableManager<
             Value<String> payload = const Value.absent(),
             Value<String> syncStatus = const Value.absent(),
             Value<int> retryCount = const Value.absent(),
+            Value<String?> lastError = const Value.absent(),
             Value<String> createdAt = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
@@ -7554,6 +7660,7 @@ class $$SyncQueueTableTableManager extends RootTableManager<
             payload: payload,
             syncStatus: syncStatus,
             retryCount: retryCount,
+            lastError: lastError,
             createdAt: createdAt,
             rowid: rowid,
           ),
@@ -7565,6 +7672,7 @@ class $$SyncQueueTableTableManager extends RootTableManager<
             required String payload,
             required String syncStatus,
             Value<int> retryCount = const Value.absent(),
+            Value<String?> lastError = const Value.absent(),
             required String createdAt,
             Value<int> rowid = const Value.absent(),
           }) =>
@@ -7576,6 +7684,7 @@ class $$SyncQueueTableTableManager extends RootTableManager<
             payload: payload,
             syncStatus: syncStatus,
             retryCount: retryCount,
+            lastError: lastError,
             createdAt: createdAt,
             rowid: rowid,
           ),
@@ -7620,6 +7729,11 @@ class $$SyncQueueTableFilterComposer
       builder: (column, joinBuilders) =>
           ColumnFilters(column, joinBuilders: joinBuilders));
 
+  ColumnFilters<String> get lastError => $state.composableBuilder(
+      column: $state.table.lastError,
+      builder: (column, joinBuilders) =>
+          ColumnFilters(column, joinBuilders: joinBuilders));
+
   ColumnFilters<String> get createdAt => $state.composableBuilder(
       column: $state.table.createdAt,
       builder: (column, joinBuilders) =>
@@ -7661,6 +7775,11 @@ class $$SyncQueueTableOrderingComposer
 
   ColumnOrderings<int> get retryCount => $state.composableBuilder(
       column: $state.table.retryCount,
+      builder: (column, joinBuilders) =>
+          ColumnOrderings(column, joinBuilders: joinBuilders));
+
+  ColumnOrderings<String> get lastError => $state.composableBuilder(
+      column: $state.table.lastError,
       builder: (column, joinBuilders) =>
           ColumnOrderings(column, joinBuilders: joinBuilders));
 

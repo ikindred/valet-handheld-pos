@@ -1,4 +1,4 @@
-import 'package:intl/intl.dart';
+import '../../../core/time/philippine_time.dart';
 
 /// Display helpers for Reports (Figma Today / Transactions tables).
 abstract final class ReportsFormat {
@@ -12,7 +12,8 @@ abstract final class ReportsFormat {
     return '${hours}h ${minutes}m';
   }
 
-  static String timeInLabel(DateTime time) => DateFormat.jm().format(time);
+  static String timeInLabel(DateTime time) =>
+      PhilippineTime.formatMilitaryHm(time);
 
   static String slotCode({String? slot, String? parkingJson}) {
     var s = slot?.trim() ?? '';

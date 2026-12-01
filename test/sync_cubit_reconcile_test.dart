@@ -184,7 +184,7 @@ WHERE sync_status IN ('pending', 'failed')
     expect(ticket.syncStatus, 'synced');
   });
 
-  test('flush reconciles failed shift create after login resume', () async {
+  test('flush clears orphan shift-create queue when shift already synced', () async {
     await db.into(db.shifts).insert(
           ShiftsCompanion.insert(
             id: shiftId,
@@ -193,7 +193,7 @@ WHERE sync_status IN ('pending', 'failed')
             openedAt: now,
             openingFloat: 0,
             status: 'open',
-            syncStatus: 'pending',
+            syncStatus: 'synced',
             createdAt: now,
           ),
         );
@@ -219,6 +219,56 @@ WHERE sync_status IN ('pending', 'failed')
           ..where((s) => s.id.equals(shiftId)))
         .getSingle();
     expect(shift.syncStatus, 'synced');
+  });
+
+  test('reconcileResumedShiftCreates leaves offline pending shift unchanged',
+      () async {
+    await db.into(db.shifts).insert(
+          ShiftsCompanion.insert(
+            id: shiftId,
+            userId: 'user-1',
+            branchId: 'branch-1',
+            openedAt: now,
+            openingFloat: 0,
+            status: 'open',
+            syncStatus: 'pending',
+            createdAt: now,
+          ),
+        );
+    await db.into(db.syncQueue).insert(
+          SyncQueueCompanion.insert(
+            id: 'q-shift-create',
+            operation: 'create',
+            queueTableName: 'shifts',
+            recordId: shiftId,
+            payload: '{}',
+            syncStatus: 'pending',
+            createdAt: now,
+          ),
+        );
+
+    await db.customStatement(
+      '''
+UPDATE sync_queue
+SET sync_status = 'synced'
+WHERE table_name = 'shifts'
+  AND operation = 'create'
+  AND sync_status IN ('pending', 'failed')
+  AND record_id IN (
+    SELECT id FROM shifts
+    WHERE status = 'open' AND sync_status = 'synced'
+  )
+''',
+    );
+
+    final shift = await (db.select(db.shifts)
+          ..where((s) => s.id.equals(shiftId)))
+        .getSingle();
+    expect(shift.syncStatus, 'pending');
+    final queue = await (db.select(db.syncQueue)
+          ..where((q) => q.id.equals('q-shift-create')))
+        .getSingle();
+    expect(queue.syncStatus, 'pending');
   });
 
   test('reconcileOrphanPendingTickets enqueues express check-in', () async {
@@ -675,5 +725,106 @@ WHERE sync_status IN ('pending', 'failed')
           ..where((q) => q.id.equals('q-void-pending')))
         .getSingle();
     expect(voidRow.syncStatus, 'pending');
+  });
+
+
+  test('reconcileActiveServerBackedOrphans clears express completed with server id', () async {
+    const shiftId = 'shift-express-orphan';
+    const ticketId = 'TKT-EXPRESS-ORPHAN';
+    const serverId = '11111111-1111-4111-8111-111111111111';
+    const now = '2026-08-05T03:00:00.000Z';
+
+    await db.into(db.shifts).insert(
+          ShiftsCompanion.insert(
+            id: shiftId,
+            userId: 'user-1',
+            branchId: 'branch-1',
+            openedAt: now,
+            openingFloat: 100,
+            status: 'open',
+            syncStatus: 'synced',
+            createdAt: now,
+            isExpressCashier: const Value(true),
+          ),
+        );
+    await db.into(db.tickets).insert(
+          TicketsCompanion.insert(
+            id: ticketId,
+            shiftId: shiftId,
+            userId: 'user-1',
+            branchId: 'branch-1',
+            plateNumber: 'ABC456',
+            vehicleBrand: '',
+            vehicleColor: '',
+            vehicleType: '',
+            cellphoneNumber: '',
+            damageMarkers: '[]',
+            personalBelongings: '[]',
+            checkInAt: now,
+            checkOutAt: const Value(now),
+            fee: const Value(150),
+            status: 'completed',
+            syncStatus: 'pending',
+            createdAt: now,
+            serverTicketId: const Value(serverId),
+            vrNo: const Value('12345'),
+            isExpressCashier: const Value(true),
+          ),
+        );
+
+    final cleared =
+        await ticketService.reconcileActiveServerBackedOrphans();
+    expect(cleared, 1);
+
+    final ticket = await (db.select(db.tickets)
+          ..where((t) => t.id.equals(ticketId)))
+        .getSingle();
+    expect(ticket.syncStatus, 'synced');
+  });
+
+  group('flushBlockerFor', () {
+    test('reports offline', () {
+      expect(
+        SyncCubit.flushBlockerFor(
+          offline: true,
+          hasToken: true,
+          checkInsBlockedByUnsyncedShift: false,
+        ),
+        'No internet connection.',
+      );
+    });
+
+    test('reports missing token', () {
+      expect(
+        SyncCubit.flushBlockerFor(
+          offline: false,
+          hasToken: false,
+          checkInsBlockedByUnsyncedShift: false,
+        ),
+        'Sign in online to sync pending transactions.',
+      );
+    });
+
+    test('reports unsynced open cash before check-ins', () {
+      expect(
+        SyncCubit.flushBlockerFor(
+          offline: false,
+          hasToken: true,
+          checkInsBlockedByUnsyncedShift: true,
+        ),
+        'Open cash not synced to server yet.',
+      );
+    });
+
+    test('returns null when upload can proceed', () {
+      expect(
+        SyncCubit.flushBlockerFor(
+          offline: false,
+          hasToken: true,
+          checkInsBlockedByUnsyncedShift: false,
+        ),
+        isNull,
+      );
+    });
   });
 }

@@ -23,6 +23,7 @@ import '../../data/services/shift_service.dart';
 import '../../data/services/ticket_service.dart';
 import '../../services/device_conflict_service.dart';
 import '../../widgets/device_conflict_listener.dart';
+import '../../features/auth/auth_cash_session_db_sync.dart';
 import '../connectivity/connectivity_service.dart';
 import '../routing/router_refresh_notifier.dart';
 import '../sync/local_sync_notifier.dart';
@@ -182,7 +183,9 @@ class AppProviders extends StatelessWidget {
         BlocProvider(create: (_) => SettingsCubit()),
       ],
       child: DeviceConflictListener(
-        child: ConnectivityScope(child: child),
+        child: AuthCashSessionDbSync(
+          child: ConnectivityScope(child: child),
+        ),
       ),
     );
   }

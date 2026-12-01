@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/formatting/peso_currency.dart';
@@ -37,6 +39,7 @@ final class _ExpressTheme {
     required this.orange,
     required this.plateBlue,
     required this.plateBadgeBg,
+    required this.accentSurface,
     required this.headerBg,
     required this.rowAltBg,
     required this.rowDivider,
@@ -54,6 +57,7 @@ final class _ExpressTheme {
   final Color orange;
   final Color plateBlue;
   final Color plateBadgeBg;
+  final Color accentSurface;
   final Color headerBg;
   final Color rowAltBg;
   final Color rowDivider;
@@ -74,6 +78,7 @@ final class _ExpressTheme {
       orange: DashboardStyles.orange,
       plateBlue: DashboardStyles.plateBlue,
       plateBadgeBg: tc.plateBadgeBg,
+      accentSurface: tc.accentSurface,
       headerBg: tc.hintFill,
       rowAltBg: tc.checkboxFill,
       rowDivider: tc.divider,
@@ -133,16 +138,20 @@ class ExpressCashierScreen extends StatefulWidget {
 class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
   final _plateCtrl = TextEditingController();
   final _ticketCtrl = TextEditingController();
+  final _parkingTypeCtrl = TextEditingController();
   final _vrCtrl = TextEditingController();
   final _driverInCtrl = TextEditingController();
   final _driverOutCtrl = TextEditingController();
   final _amountCtrl = TextEditingController();
   final _plateFocus = FocusNode();
   final _ticketFocus = FocusNode();
+  final _parkingTypeFocus = FocusNode();
   final _vrFocus = FocusNode();
   final _driverInFocus = FocusNode();
   final _driverOutFocus = FocusNode();
   final _amountFocus = FocusNode();
+
+  static const _amountPresets = <double>[100, 120, 150];
 
   String _firstName = '';
   String _headerSubtitle = '';
@@ -175,6 +184,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
     for (final ctrl in [
       _plateCtrl,
       _ticketCtrl,
+      _parkingTypeCtrl,
       _vrCtrl,
       _driverInCtrl,
       _driverOutCtrl,
@@ -223,7 +233,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
   bool get _isFormComplete {
     final plate = normalizePlateNumber(_plateCtrl.text);
     final ticket = _ticketCtrl.text.trim();
-    final vr = _vrCtrl.text.trim();
+    final vr = normalizeVrNumber(_vrCtrl.text);
     final amount =
         double.tryParse(_amountCtrl.text.replaceAll(',', '').trim()) ?? 0;
     return plate.isNotEmpty &&
@@ -242,7 +252,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
       _ticketFocus.requestFocus();
       return 'Enter a ticket number.';
     }
-    if (_vrCtrl.text.trim().isEmpty) {
+    if (normalizeVrNumber(_vrCtrl.text).isEmpty) {
       _vrFocus.requestFocus();
       return 'Enter a VR number.';
     }
@@ -260,6 +270,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
     for (final node in [
       _plateFocus,
       _ticketFocus,
+      _parkingTypeFocus,
       _vrFocus,
       _driverInFocus,
       _driverOutFocus,
@@ -270,6 +281,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
     for (final ctrl in [
       _plateCtrl,
       _ticketCtrl,
+      _parkingTypeCtrl,
       _vrCtrl,
       _driverInCtrl,
       _driverOutCtrl,
@@ -279,6 +291,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
     }
     _plateCtrl.dispose();
     _ticketCtrl.dispose();
+    _parkingTypeCtrl.dispose();
     _vrCtrl.dispose();
     _driverInCtrl.dispose();
     _driverOutCtrl.dispose();
@@ -344,6 +357,38 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
       transaction: tx,
       formatPlateDisplay: _formatPlateDisplay,
       formatAmount: _formatAmount,
+      onAdjustAmount: (amount, reason) async {
+        try {
+          final outcome = await cubit.adjustAmount(
+            localUserId: userId,
+            ticketId: tx.ticketId,
+            amount: amount,
+            reason: reason,
+          );
+          if (!mounted) return;
+          final message = switch (outcome.result) {
+            ExpressAmountAdjustResult.applied =>
+              'Amount updated to ${_formatAmount(outcome.amount)}.',
+            ExpressAmountAdjustResult.queuedForSync =>
+              'Amount updated to ${_formatAmount(outcome.amount)} — will sync when online.',
+          };
+          messenger.showSnackBar(SnackBar(content: Text(message)));
+        } on TransactionsApiException catch (e) {
+          if (!mounted) return;
+          messenger.showSnackBar(SnackBar(content: Text(e.message)));
+          rethrow;
+        } on StateError catch (e) {
+          if (!mounted) return;
+          messenger.showSnackBar(SnackBar(content: Text(e.message)));
+          rethrow;
+        } catch (e) {
+          if (!mounted) return;
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not update amount: $e')),
+          );
+          rethrow;
+        }
+      },
       onVoid: (reason) async {
         try {
           final result = await cubit.voidTransaction(
@@ -377,6 +422,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
 
   Future<void> _clearForm() async {
     _plateCtrl.clear();
+    _parkingTypeCtrl.clear();
     _vrCtrl.clear();
     _driverInCtrl.clear();
     _driverOutCtrl.clear();
@@ -404,6 +450,7 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
           vrNo: normalizeVrNumber(_vrCtrl.text),
           driverIn: _driverInCtrl.text,
           driverOut: _driverOutCtrl.text,
+          parkingType: _parkingTypeCtrl.text,
         );
   }
 
@@ -469,9 +516,12 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
     return BlocListener<SyncCubit, SyncState>(
       listenWhen: (_, current) => current is SyncComplete,
       listener: (context, state) {
+        if (!context.mounted) return;
         final id = _localUserId;
         if (id == null) return;
-        context.read<ExpressCashierCubit>().reloadTransactionsFromDb(id);
+        final cubit = context.read<ExpressCashierCubit>();
+        if (cubit.isClosed) return;
+        cubit.reloadTransactionsFromDb(id);
       },
       child: BlocConsumer<ExpressCashierCubit, ExpressCashierState>(
       listener: (context, state) async {
@@ -487,12 +537,29 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
             await _printExpressReceipt(ticketId);
           }
           if (!context.mounted) return;
+          final syncState = context.read<SyncCubit>().state;
+          final blocker = syncState is SyncComplete ? syncState.blocker : null;
+          final stillPending =
+              syncState is SyncComplete && syncState.pending > 0;
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Saved $ticketId')),
+            SnackBar(
+              content: Text(
+                blocker != null && stillPending
+                    ? 'Saved $ticketId — $blocker'
+                    : 'Saved $ticketId',
+              ),
+            ),
           );
         }
         if (state is ExpressCashierError) {
           _printAfterSave = false;
+          if (state.message.contains('No open shift')) {
+            context.read<AuthBloc>().add(
+                  const AuthCashSessionUpdated(CashSessionStatus.closed),
+                );
+            context.go('/cash/open');
+            return;
+          }
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(state.message)),
           );
@@ -555,16 +622,19 @@ class _ExpressCashierScreenState extends State<ExpressCashierScreen> {
                                           key: _inputPaneKey,
                                           plateCtrl: _plateCtrl,
                                           ticketCtrl: _ticketCtrl,
+                                          parkingTypeCtrl: _parkingTypeCtrl,
                                           vrCtrl: _vrCtrl,
                                           driverInCtrl: _driverInCtrl,
                                           driverOutCtrl: _driverOutCtrl,
                                           amountCtrl: _amountCtrl,
                                           plateFocus: _plateFocus,
                                           ticketFocus: _ticketFocus,
+                                          parkingTypeFocus: _parkingTypeFocus,
                                           vrFocus: _vrFocus,
                                           driverInFocus: _driverInFocus,
                                           driverOutFocus: _driverOutFocus,
                                           amountFocus: _amountFocus,
+                                          amountPresets: _amountPresets,
                                           pesoMoneyStyle: _pesoMoneyStyle,
                                           compact: compact,
                                         ),
@@ -611,32 +681,38 @@ class _InputPane extends StatelessWidget {
     super.key,
     required this.plateCtrl,
     required this.ticketCtrl,
+    required this.parkingTypeCtrl,
     required this.vrCtrl,
     required this.driverInCtrl,
     required this.driverOutCtrl,
     required this.amountCtrl,
     required this.plateFocus,
     required this.ticketFocus,
+    required this.parkingTypeFocus,
     required this.vrFocus,
     required this.driverInFocus,
     required this.driverOutFocus,
     required this.amountFocus,
+    required this.amountPresets,
     required this.pesoMoneyStyle,
     this.compact = false,
   });
 
   final TextEditingController plateCtrl;
   final TextEditingController ticketCtrl;
+  final TextEditingController parkingTypeCtrl;
   final TextEditingController vrCtrl;
   final TextEditingController driverInCtrl;
   final TextEditingController driverOutCtrl;
   final TextEditingController amountCtrl;
   final FocusNode plateFocus;
   final FocusNode ticketFocus;
+  final FocusNode parkingTypeFocus;
   final FocusNode vrFocus;
   final FocusNode driverInFocus;
   final FocusNode driverOutFocus;
   final FocusNode amountFocus;
+  final List<double> amountPresets;
   final TextStyle Function({
     double fontSize,
     FontWeight fontWeight,
@@ -650,9 +726,27 @@ class _InputPane extends StatelessWidget {
   double get _fieldHeight =>
       compact ? _fieldMinHeightCompact : _fieldMinHeight;
 
+  double? get _selectedPresetAmount {
+    final parsed =
+        double.tryParse(amountCtrl.text.replaceAll(',', '').trim());
+    if (parsed == null) return null;
+    for (final preset in amountPresets) {
+      if ((parsed - preset).abs() < 0.001) return preset;
+    }
+    return null;
+  }
+
+  void _applyAmountPreset(double amount) {
+    amountCtrl.text = amount.toStringAsFixed(2);
+    amountCtrl.selection = TextSelection.collapsed(
+      offset: amountCtrl.text.length,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = _ExpressTheme.of(context);
+    final selectedPreset = _selectedPresetAmount;
     return Container(
       padding: EdgeInsets.fromLTRB(16, compact ? 10 : 14, 16, compact ? 10 : 14),
       decoration: theme.card(),
@@ -715,33 +809,86 @@ class _InputPane extends StatelessWidget {
             ),
           ],
           SizedBox(height: compact ? 8 : 12),
-          Text('VR NO.', style: theme.fieldLabel()),
-          const SizedBox(height: 4),
-          AppTextField(
-            controller: vrCtrl,
-            focusNode: vrFocus,
-            hint: 'e.g. VR-12345',
-            minHeight: _fieldHeight,
-            style: theme.fieldValue(),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'PARKING TYPE',
+                      style: theme.fieldLabel(),
+                    ),
+                    const SizedBox(height: 4),
+                    AppTextField(
+                      controller: parkingTypeCtrl,
+                      focusNode: parkingTypeFocus,
+                      hint: 'Optional',
+                      minHeight: _fieldHeight,
+                      style: theme.fieldValue(),
+                      textCapitalization: TextCapitalization.characters,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'VR NO.',
+                      style: theme.fieldLabel().copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: theme.orange,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    AppTextField(
+                      controller: vrCtrl,
+                      focusNode: vrFocus,
+                      hint: 'e.g. 12345',
+                      minHeight: compact
+                          ? _fieldMinHeightCompact + 4
+                          : _fieldMinHeight + 4,
+                      style: theme.fieldValue().copyWith(
+                        fontSize: compact ? 16 : 18,
+                        fontWeight: FontWeight.w700,
+                        color: theme.orange,
+                        letterSpacing: 0.4,
+                      ),
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
           SizedBox(height: compact ? 8 : 12),
-          Text('DRIVER IN (OPTIONAL)', style: theme.fieldLabel()),
+          Text('DRIVER IN', style: theme.fieldLabel()),
           const SizedBox(height: 4),
           AppTextField(
             controller: driverInCtrl,
             focusNode: driverInFocus,
-            hint: 'Carlos Mendoza',
+            hint: 'Optional',
             minHeight: _fieldHeight,
             style: theme.fieldValue(),
             textCapitalization: TextCapitalization.words,
           ),
           SizedBox(height: compact ? 8 : 12),
-          Text('DRIVER OUT (OPTIONAL)', style: theme.fieldLabel()),
+          Text('DRIVER OUT', style: theme.fieldLabel()),
           const SizedBox(height: 4),
           AppTextField(
             controller: driverOutCtrl,
             focusNode: driverOutFocus,
-            hint: 'Pedro Santos',
+            hint: 'Optional',
             minHeight: _fieldHeight,
             style: theme.fieldValue(),
             textCapitalization: TextCapitalization.words,
@@ -785,7 +932,74 @@ class _InputPane extends StatelessWidget {
               ),
             ),
           ),
+          SizedBox(height: compact ? 8 : 10),
+          Text('SELECT AMOUNT', style: theme.fieldLabel()),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in amountPresets)
+                _AmountPresetChip(
+                  label:
+                      '${PesoCurrency.symbol} ${preset.toStringAsFixed(2)}',
+                  selected: selectedPreset == preset,
+                  onTap: () => _applyAmountPreset(preset),
+                  pesoStyle: pesoMoneyStyle(
+                    fontSize: compact ? 11 : 12,
+                    fontWeight: FontWeight.w600,
+                    color: selectedPreset == preset
+                        ? Colors.white
+                        : theme.textPrimary,
+                  ),
+                  theme: theme,
+                ),
+            ],
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _AmountPresetChip extends StatelessWidget {
+  const _AmountPresetChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    required this.pesoStyle,
+    required this.theme,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final TextStyle pesoStyle;
+  final _ExpressTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppThemeColors.isDark(context);
+    final unselectedBg =
+        isDark ? AppThemeColors.of(context).inputFill : Colors.white;
+    return Material(
+      color: selected ? theme.orange : unselectedBg,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected
+                  ? theme.orange
+                  : theme.textSecondary.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Text(label, style: pesoStyle),
+        ),
       ),
     );
   }
@@ -959,11 +1173,8 @@ class _TransactionsPaneState extends State<_TransactionsPane> {
                                             widget.formatPlateDisplay(
                                           tx.plateNumber,
                                         ),
-                                        vrNo: tx.vrNo?.trim().isNotEmpty == true
-                                            ? tx.vrNo!.trim()
-                                            : '—',
-                                        vrNoMissing:
-                                            tx.vrNo?.trim().isNotEmpty != true,
+                                        vrNo: tx.displayVrLabel,
+                                        vrNoMissing: !tx.hasVrNo,
                                         amountLabel:
                                             widget.formatAmount(tx.amount),
                                         isSynced: tx.isSynced,
@@ -1320,13 +1531,19 @@ class _TransactionTableRow extends StatelessWidget {
         _TransactionTableCell(
           flex: _TransactionsPaneState._vrFlex,
           isLast: false,
-          child: Text(
-            vrNo,
-            style: valueStyle.copyWith(
-              color: vrNoMissing ? theme.textSecondary : muted,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Opacity(
+              opacity: rowMuted ? 0.55 : 1,
+              child: vrNoMissing
+                  ? Text(
+                      vrNo,
+                      style: valueStyle.copyWith(color: theme.textSecondary),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    )
+                  : _VrBadge(label: vrNo, theme: theme),
             ),
-            overflow: TextOverflow.ellipsis,
-            maxLines: 1,
           ),
         ),
         _TransactionTableCell(
@@ -1425,6 +1642,38 @@ class _PlateBadge extends StatelessWidget {
     );
   }
 }
+class _VrBadge extends StatelessWidget {
+  const _VrBadge({required this.label, required this.theme});
+
+  final String label;
+  final _ExpressTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: theme.accentSurface,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: theme.orange.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Text(
+        label,
+        style: theme.fieldValue().copyWith(
+          fontSize: 10,
+          color: theme.orange,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+        ),
+        overflow: TextOverflow.ellipsis,
+        maxLines: 1,
+      ),
+    );
+  }
+}
+
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
     required this.isSaving,

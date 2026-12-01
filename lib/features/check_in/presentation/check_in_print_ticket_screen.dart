@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/printing/check_in_receipt_data.dart';
@@ -22,7 +22,7 @@ import 'check_in_flow_exit.dart';
 import 'widgets/check_in_compact_tokens.dart';
 import 'widgets/check_in_step_body.dart';
 
-/// Step 6 — sequential 3-part print (tear-off between parts on HM-A300E).
+/// Step 6 — sequential 2-part print (attendant copy includes key tag).
 class CheckInPrintTicketScreen extends StatefulWidget {
   const CheckInPrintTicketScreen({super.key});
 
@@ -128,8 +128,7 @@ class _CheckInPrintTicketScreenState extends State<CheckInPrintTicketScreen> {
         future: _receiptDataFuture,
         builder: (context, snap) {
           final receiptData = snap.data;
-          final loadingReceipt =
-              snap.connectionState != ConnectionState.done;
+          final loadingReceipt = snap.connectionState != ConnectionState.done;
 
           return BlocBuilder<CheckInCubit, CheckInState>(
             buildWhen: (prev, next) =>
@@ -148,7 +147,10 @@ class _CheckInPrintTicketScreenState extends State<CheckInPrintTicketScreen> {
               return LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= _wideBreakpoint;
-                  final summary = _TicketSummaryCard(state: state, ticketId: id);
+                  final summary = _TicketSummaryCard(
+                    state: state,
+                    ticketId: id,
+                  );
                   final printPanel = _PrintReceiptPanel(
                     loadingReceipt: loadingReceipt,
                     receiptData: receiptData,
@@ -212,10 +214,7 @@ class _SurfaceCard extends StatelessWidget {
 }
 
 class _TicketSummaryCard extends StatelessWidget {
-  const _TicketSummaryCard({
-    required this.state,
-    required this.ticketId,
-  });
+  const _TicketSummaryCard({required this.state, required this.ticketId});
 
   final CheckInState state;
   final String ticketId;
@@ -306,10 +305,12 @@ class _TicketSummaryCard extends StatelessWidget {
           _DetailRow(
             label: 'Check-in',
             value: state.dateTimeIn != null
-                ? _CheckInPrintTicketScreenState._timeFmt
-                    .format(state.dateTimeIn!.toLocal())
-                : _CheckInPrintTicketScreenState._timeFmt
-                    .format(DateTime.now()),
+                ? _CheckInPrintTicketScreenState._timeFmt.format(
+                    state.dateTimeIn!.toLocal(),
+                  )
+                : _CheckInPrintTicketScreenState._timeFmt.format(
+                    DateTime.now(),
+                  ),
             showDivider: false,
           ),
         ],
@@ -358,9 +359,7 @@ class _DetailRow extends StatelessWidget {
                   fontSize: emphasize ? 16 : 14,
                   fontWeight: emphasize ? FontWeight.w700 : FontWeight.w600,
                   height: 1.3,
-                  color: emphasize
-                      ? DashboardStyles.plateBlue
-                      : tc.textPrimary,
+                  color: emphasize ? DashboardStyles.plateBlue : tc.textPrimary,
                 ),
               ),
             ),
@@ -399,12 +398,14 @@ class _PrintReceiptPanel extends StatelessWidget {
     BuildContext context,
     int part,
     CheckInReceiptData data,
-  ) onPrint;
+  )
+  onPrint;
   final Future<void> Function(
     BuildContext context,
     int part,
     CheckInReceiptData data,
-  ) onReprint;
+  )
+  onReprint;
   final VoidCallback onDone;
 
   @override
@@ -423,7 +424,7 @@ class _PrintReceiptPanel extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          'Print each part in order. Tear off between parts on the printer.',
+          'Print Attendant Copy + Key Tag, then the Customer Claim Stub. Tear the key tag off the bottom of the attendant slip.',
           style: GoogleFonts.poppins(
             fontSize: 13,
             height: 1.35,
@@ -463,7 +464,7 @@ class _PrintReceiptPanel extends StatelessWidget {
         if (!loadingReceipt && receiptData != null && !allDone) ...[
           const SizedBox(height: 4),
           Text(
-            'Print all three parts to finish and return to the dashboard.',
+            'Print both parts to finish and return to the dashboard.',
             style: GoogleFonts.poppins(
               fontSize: 12,
               height: 1.35,
@@ -471,7 +472,9 @@ class _PrintReceiptPanel extends StatelessWidget {
             ),
           ),
         ],
-        if (AppConfig.debugToolsEnabled && !loadingReceipt && !allDone) ...[
+        if (AppConfig.skipReceiptPrintingEnabled &&
+            !loadingReceipt &&
+            !allDone) ...[
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -501,7 +504,8 @@ class _PrintReceiptPanel extends StatelessWidget {
           width: double.infinity,
           height: 52,
           child: FilledButton.icon(
-            onPressed: allDone && !loadingReceipt && receiptData != null && !exiting
+            onPressed:
+                allDone && !loadingReceipt && receiptData != null && !exiting
                 ? onDone
                 : null,
             icon: const Icon(LucideIcons.layoutDashboard, size: 20),
@@ -610,33 +614,33 @@ class _StatusChip extends StatelessWidget {
     final isDark = AppThemeColors.isDark(context);
     final (bg, fg, label, icon, showSpinner) = switch (status) {
       ReceiptPartStatus.pending => (
-          isDark ? const Color(0xFF1E293B) : const Color(0xFFF4F5F7),
-          AppThemeColors.of(context).textSecondary,
-          'Not yet printed',
-          LucideIcons.clock,
-          false,
-        ),
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFF4F5F7),
+        AppThemeColors.of(context).textSecondary,
+        'Not yet printed',
+        LucideIcons.clock,
+        false,
+      ),
       ReceiptPartStatus.printing => (
-          isDark ? const Color(0xFF422006) : const Color(0xFFFFF3E0),
-          AppColors.accent,
-          'Printing…',
-          LucideIcons.printer,
-          true,
-        ),
+        isDark ? const Color(0xFF422006) : const Color(0xFFFFF3E0),
+        AppColors.accent,
+        'Printing…',
+        LucideIcons.printer,
+        true,
+      ),
       ReceiptPartStatus.printed => (
-          isDark ? const Color(0xFF14532D) : const Color(0xFFE8F5E9),
-          AppColors.success,
-          'Printed',
-          LucideIcons.checkCircle,
-          false,
-        ),
+        isDark ? const Color(0xFF14532D) : const Color(0xFFE8F5E9),
+        AppColors.success,
+        'Printed',
+        LucideIcons.checkCircle,
+        false,
+      ),
       ReceiptPartStatus.failed => (
-          isDark ? const Color(0xFF3D1F24) : const Color(0xFFFFEBEE),
-          AppColors.error,
-          'Failed',
-          LucideIcons.alertCircle,
-          false,
-        ),
+        isDark ? const Color(0xFF3D1F24) : const Color(0xFFFFEBEE),
+        AppColors.error,
+        'Failed',
+        LucideIcons.alertCircle,
+        false,
+      ),
     };
 
     return Container(
@@ -688,16 +692,13 @@ class _ReceiptActionButton extends StatelessWidget {
   static const _btnHeight = 40.0;
 
   static ButtonStyle _filledStyle() => FilledButton.styleFrom(
-        backgroundColor: AppColors.accent,
-        foregroundColor: AppColors.white,
-        minimumSize: const Size(_btnWidth, _btnHeight),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        textStyle: GoogleFonts.poppins(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-        ),
-      );
+    backgroundColor: AppColors.accent,
+    foregroundColor: AppColors.white,
+    minimumSize: const Size(_btnWidth, _btnHeight),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    textStyle: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w600),
+  );
 
   static ButtonStyle _outlinedStyle({Color? foreground, Color? border}) =>
       OutlinedButton.styleFrom(
@@ -716,58 +717,58 @@ class _ReceiptActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return switch (part.status) {
       ReceiptPartStatus.pending when isNext => SizedBox(
-          width: _btnWidth,
-          height: _btnHeight,
-          child: FilledButton.icon(
-            onPressed: onPrint,
-            style: _filledStyle(),
-            icon: const Icon(LucideIcons.printer, size: 16),
-            label: const Text('Print'),
-          ),
+        width: _btnWidth,
+        height: _btnHeight,
+        child: FilledButton.icon(
+          onPressed: onPrint,
+          style: _filledStyle(),
+          icon: const Icon(LucideIcons.printer, size: 16),
+          label: const Text('Print'),
         ),
+      ),
       ReceiptPartStatus.pending => const SizedBox(
-          width: _btnWidth,
-          height: _btnHeight,
-        ),
+        width: _btnWidth,
+        height: _btnHeight,
+      ),
       ReceiptPartStatus.printing => SizedBox(
-          width: _btnWidth,
-          height: _btnHeight,
-          child: FilledButton(
-            onPressed: null,
-            style: _filledStyle(),
-            child: const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.white,
-              ),
+        width: _btnWidth,
+        height: _btnHeight,
+        child: FilledButton(
+          onPressed: null,
+          style: _filledStyle(),
+          child: const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white,
             ),
           ),
         ),
+      ),
       ReceiptPartStatus.printed => SizedBox(
-          width: _btnWidth,
-          height: _btnHeight,
-          child: OutlinedButton.icon(
-            onPressed: onReprint,
-            style: _outlinedStyle(),
-            icon: const Icon(LucideIcons.refreshCw, size: 16),
-            label: const Text('Reprint'),
-          ),
+        width: _btnWidth,
+        height: _btnHeight,
+        child: OutlinedButton.icon(
+          onPressed: onReprint,
+          style: _outlinedStyle(),
+          icon: const Icon(LucideIcons.refreshCw, size: 16),
+          label: const Text('Reprint'),
         ),
+      ),
       ReceiptPartStatus.failed => SizedBox(
-          width: _btnWidth,
-          height: _btnHeight,
-          child: OutlinedButton.icon(
-            onPressed: onReprint,
-            style: _outlinedStyle(
-              foreground: AppColors.error,
-              border: AppColors.error,
-            ),
-            icon: const Icon(LucideIcons.refreshCw, size: 16),
-            label: const Text('Retry'),
+        width: _btnWidth,
+        height: _btnHeight,
+        child: OutlinedButton.icon(
+          onPressed: onReprint,
+          style: _outlinedStyle(
+            foreground: AppColors.error,
+            border: AppColors.error,
           ),
+          icon: const Icon(LucideIcons.refreshCw, size: 16),
+          label: const Text('Retry'),
         ),
+      ),
     };
   }
 }
